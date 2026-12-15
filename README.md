@@ -7,7 +7,7 @@
 <p align="center">
   An iPhone and Mac app for chatting with your <a href="https://openclaw.ai">OpenClaw</a> agents.
   <br>
-  <a href="https://jooo-sh.github.io/mist/">Docs</a> ·
+  <a href="https://mist.jooo.sh/">Docs</a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="https://github.com/jooo-sh/mist/releases">Download</a>
 </p>
@@ -39,7 +39,7 @@ open Mist.xcodeproj
 ```
 
 Run it on your device, then add a gateway with its URL and token. Mist sets up the gateway side
-itself. [Install guide](https://jooo-sh.github.io/mist/install/)
+itself. [Install guide](https://mist.jooo.sh/install/)
 
 ## Repo
 
@@ -51,4 +51,4 @@ itself. [Install guide](https://jooo-sh.github.io/mist/install/)
 | `docs/` | The docs site |
 | `scripts/` | Repo tooling |
 
-More detail is in the [development docs](https://jooo-sh.github.io/mist/development/).
+More detail is in the [development docs](https://mist.jooo.sh/development/).
