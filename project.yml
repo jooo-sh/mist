@@ -74,3 +74,8 @@ targets:
         # notify instantly; free signing can't use push.
         UIBackgroundModes:
           - audio
+        # mist://open?character=<uuid>&session=<key>, used by Bark notifications.
+        CFBundleURLTypes:
+          - CFBundleURLName: mist
+            CFBundleURLSchemes:
+              - mist

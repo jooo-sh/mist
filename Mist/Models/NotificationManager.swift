@@ -16,7 +16,24 @@ final class NotificationManager {
 
     private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
     var isEnabled: Bool {
-        didSet { UserDefaults.standard.set(isEnabled, forKey: Keys.enabled) }
+        didSet {
+            UserDefaults.standard.set(isEnabled, forKey: Keys.enabled)
+            Task { await bark.sync() }
+        }
+    }
+
+    /// How replies reach you while Mist is closed: one or the other, never both.
+    enum BackgroundDelivery: String, CaseIterable {
+        case stayConnected, bark
+        var title: String { self == .bark ? "Bark" : "Stay connected" }
+    }
+
+    var backgroundDelivery: BackgroundDelivery {
+        get { bark.enabled ? .bark : .stayConnected }
+        set {
+            stayConnected = newValue == .stayConnected
+            bark.enabled = newValue == .bark
+        }
     }
     /// Keep the gateway connection open in the background so replies notify instantly.
     var stayConnected: Bool {
@@ -36,6 +53,8 @@ final class NotificationManager {
     private var unreadCount = 0
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private let keepAlive = BackgroundKeepAlive.shared
+    /// Optional Bark pushes from the gateway, for when Mist isn't running at all.
+    let bark = BarkPush()
 
     private enum Keys {
         static let enabled = "notifications.enabled"
@@ -50,6 +69,11 @@ final class NotificationManager {
             isEnabled = UserDefaults.standard.bool(forKey: Keys.enabled)
         }
         stayConnected = UserDefaults.standard.object(forKey: Keys.stayConnected) as? Bool ?? true
+        // Older builds let both be on at once; Bark wins.
+        if bark.enabled && stayConnected {
+            stayConnected = false
+            UserDefaults.standard.set(false, forKey: Keys.stayConnected)
+        }
         let rawMuted = UserDefaults.standard.stringArray(forKey: Keys.muted) ?? []
         mutedCharacterIDs = Set(rawMuted.compactMap(UUID.init(uuidString:)))
 
@@ -62,6 +86,7 @@ final class NotificationManager {
 
     func bind(to model: AppModel) {
         self.model = model
+        bark.bind(to: model)
     }
 
     // MARK: - Authorization & Settings
@@ -103,6 +128,7 @@ final class NotificationManager {
         if muted { mutedCharacterIDs.insert(characterID) }
         else { mutedCharacterIDs.remove(characterID) }
         UserDefaults.standard.set(mutedCharacterIDs.map(\.uuidString), forKey: Keys.muted)
+        if bark.enabled { Task { await bark.sync() } }
     }
 
     func toggleMute(for characterID: UUID) {
@@ -115,6 +141,7 @@ final class NotificationManager {
         switch phase {
         case .active:
             isAppActive = true
+            bark.sceneChanged(active: true)
             keepAlive.stop()
             endBackgroundTask()
             clearBadge()
@@ -127,6 +154,7 @@ final class NotificationManager {
         case .background:
             isAppActive = false
             banner = nil
+            bark.sceneChanged(active: false)
             if isEnabled, stayConnected, isAuthorized {
                 keepAlive.start()
             } else if hasRunningChat {
@@ -198,6 +226,12 @@ final class NotificationManager {
             return
         }
 
+        // The gateway is already sending this one through Bark.
+        if bark.isDelivering {
+            endBackgroundTask()
+            return
+        }
+
         Task {
             await postCommunicationNotification(
                 character: character,
@@ -240,8 +274,13 @@ final class NotificationManager {
         model.showingSettings = false
         model.activate(character)
         clearDelivered(for: characterID)
-        if let sessionKey, let chat = model.chat(for: character), chat.selectedKey != sessionKey {
-            Task { await chat.open(sessionKey) }
+        guard let sessionKey, let chat = model.chat(for: character) else { return }
+        // Gateway keys can be fully qualified (`agent:main:main`) where the app's are short.
+        let key = chat.sessions.first {
+            $0.key == sessionKey || sessionKey.hasSuffix(":" + $0.key) || $0.key.hasSuffix(":" + sessionKey)
+        }?.key ?? sessionKey
+        if chat.selectedKey != key {
+            Task { await chat.open(key) }
         }
     }
 
@@ -495,7 +534,7 @@ final class NotificationManager {
     /// Returns square PNG data suitable for `INImage(imageData:)`.
     /// Uses the character's photo when present, or renders their tinted Mist crystal
     /// so every character has a distinct profile picture in notifications.
-    private static func makeAvatarPNGData(photo: UIImage?, color: Color) -> Data? {
+    static func makeAvatarPNGData(photo: UIImage?, color: Color) -> Data? {
         let side: CGFloat = 256
         let size = CGSize(width: side, height: side)
         let format = UIGraphicsImageRendererFormat()

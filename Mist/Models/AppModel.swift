@@ -104,6 +104,11 @@ final class AppModel {
         return c
     }
 
+    /// The OpenClaw agent a character talks to, resolving the gateway default once it's known.
+    func agentID(for character: Character) -> String {
+        character.agentId ?? chats[character.id]?.effectiveAgentId ?? "main"
+    }
+
     func activate(_ character: Character) {
         characters.activeID = character.id
         notifications.clearDelivered(for: character.id)

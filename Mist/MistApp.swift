@@ -17,6 +17,15 @@ struct MistApp: App {
                 .background(WindowMinSize(CGSize(width: 360, height: 480)))
                 #endif
                 .onAppear { model.startActive() }
+                .onOpenURL { url in
+                    // mist://open?character=<uuid>&session=<key>
+                    guard url.scheme == "mist", url.host() == "open",
+                          let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+                          let id = items.first(where: { $0.name == "character" })?.value.flatMap(UUID.init(uuidString:))
+                    else { return }
+                    let session = items.first(where: { $0.name == "session" })?.value
+                    model.notifications.openConversation(characterID: id, sessionKey: session)
+                }
                 .onChange(of: phase) { _, new in
                     model.notifications.handleScenePhase(new, hasRunningChat: model.hasRunningChat)
                     if new == .active {
