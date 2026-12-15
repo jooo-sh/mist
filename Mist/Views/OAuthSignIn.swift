@@ -16,38 +16,51 @@ struct OAuthSignInView: View {
     let target: SignInTarget
     var onFinished: () -> Void
 
-    @Environment(\.dismiss) private var dismiss
+    private var dismiss = SheetDismiss()
     @Environment(\.openURL) private var openURL
 
     enum Phase { case starting, browsing(URL, prefix: String?, capture: Bool), finishing, done, failed(String) }
     @State private var phase: Phase = .starting
     @State private var pasteMode = false
     @State private var pasted = ""
+    @State private var showingMore = false
+
+    init(store: ConnectorStore, target: SignInTarget, onFinished: @escaping () -> Void) {
+        self.store = store
+        self.target = target
+        self.onFinished = onFinished
+    }
 
     var body: some View {
-        NavigationStack {
-            content
-                .background(Theme.background)
-                .navigationTitle("Sign in to \(target.displayName)")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button(isDone ? "Done" : "Cancel") { close() }
-                    }
-                    if case .browsing(let url, _, _) = phase {
-                        ToolbarItem(placement: .primaryAction) {
-                            Menu {
-                                Button("Open in Safari instead", systemImage: "safari") {
-                                    pasteMode = true
-                                    openURL(url)
-                                }
-                            } label: { Image(systemName: "ellipsis.circle") }
-                        }
+        content
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaInset(edge: .top, spacing: 0) { header }
+            .background(Theme.background.ignoresSafeArea())
+            .optionsSheet(isPresented: $showingMore) {
+                if case .browsing(let url, _, _) = phase {
+                    KitAction("Open in Safari instead", systemImage: "safari") {
+                        pasteMode = true
+                        openURL(url)
                     }
                 }
+            }
+            .task { await start() }
+            .interactiveDismissDisabled(isBusy)
+    }
+
+    /// Cancel/Done has to run `close()` (which reports a finished sign-in), so it sits over the
+    /// header's leading slot instead of using the header's own cancel button.
+    private var header: some View {
+        KitHeader(title: "Sign in to \(target.displayName)", leading: .none) {
+            if case .browsing = phase {
+                GlassIconButton(systemName: "ellipsis") { showingMore = true }
+            }
         }
-        .task { await start() }
-        .interactiveDismissDisabled(isBusy)
+        .overlay(alignment: .leading) {
+            KitGlassButton(isDone ? "Done" : "Cancel") { close() }
+                .padding(.leading, 16)
+                .padding(.top, 2)
+        }
     }
 
     private var isDone: Bool { if case .done = phase { true } else { false } }
@@ -79,7 +92,7 @@ struct OAuthSignInView: View {
         case .failed(let message):
             VStack(spacing: 14) {
                 status(icon: "exclamationmark.triangle.fill", title: "Sign-in didn't finish", text: message)
-                Button("Try again") { Task { await start() } }.buttonStyle(.glass)
+                KitPillButton("Try again") { Task { await start() } }
             }
         }
     }
@@ -98,15 +111,18 @@ struct OAuthSignInView: View {
                     ConnectorFieldInput(field: ConnectorField(
                         id: "callback", label: "Final address from Safari", kind: .url, placeholder: "http://127.0.0.1:…/callback?code=…"),
                         value: $pasted)
-                    Button("Finish sign-in") { Task { await finish(pasted.trimmingCharacters(in: .whitespacesAndNewlines)) } }
-                        .buttonStyle(.glassProminent).frame(maxWidth: .infinity)
+                    KitPrimaryButton("Finish sign-in") { Task { await finish(pasted.trimmingCharacters(in: .whitespacesAndNewlines)) } }
                         .disabled(!pasted.contains("code=") && !pasted.contains("error="))
                 } else {
-                    Button("Check") { Task { await checkOnce() } }.buttonStyle(.glassProminent).frame(maxWidth: .infinity)
+                    KitPrimaryButton("Check") { Task { await checkOnce() } }
                 }
             }
             .padding(16)
+            .frame(maxWidth: 640)
+            .frame(maxWidth: .infinity)
         }
+        .scrollIndicators(.hidden)
+        .scrollDismissesKeyboard(.interactively)
     }
 
     private func status(icon: String?, title: String, text: String) -> some View {
@@ -116,9 +132,9 @@ struct OAuthSignInView: View {
                 Image(systemName: icon).font(.system(size: 44))
                     .foregroundStyle(icon.hasPrefix("checkmark") ? .green : .orange)
             } else {
-                ProgressView()
+                ProgressView().tint(Theme.secondaryText)
             }
-            Text(title).font(.title3.bold())
+            Text(title).font(.title3.bold()).foregroundStyle(Theme.text)
             Text(text).font(.footnote).foregroundStyle(Theme.secondaryText).multilineTextAlignment(.center)
             Spacer(); Spacer()
         }

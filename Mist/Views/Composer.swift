@@ -4,6 +4,8 @@ import UniformTypeIdentifiers
 
 struct Composer: View {
     let chat: GatewayChat
+    /// Opens the command browser; the composer handles the picked command.
+    var browseCommands: (@escaping (SlashCommand) -> Void) -> Void = { _ in }
     @Environment(\.characterColor) private var color
     @State private var text = ""
     @State private var attachments: [PendingAttachment] = []
@@ -11,7 +13,7 @@ struct Composer: View {
     @State private var showPhotos = false
     @State private var showFiles = false
     @State private var showCamera = false
-    @State private var showCommands = false
+    @State private var showAttach = false
     @FocusState private var focused: Bool
 
     private var canSend: Bool {
@@ -29,24 +31,19 @@ struct Composer: View {
             if !attachments.isEmpty { attachmentStrip }
 
             HStack(alignment: .bottom, spacing: 6) {
-                Menu {
-                    Button("Photo Library", systemImage: "photo.on.rectangle") { showPhotos = true }
-                    if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                        Button("Camera", systemImage: "camera") { showCamera = true }
-                    }
-                    Button("Files", systemImage: "folder") { showFiles = true }
-                    Divider()
-                    Button("Commands", systemImage: "command") { showCommands = true }
-                } label: {
+                Button { showAttach = true } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 18, weight: .regular))
                         .foregroundStyle(.white.opacity(0.85))
                         .frame(width: 38, height: 38)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
 
                 TextField("Message", text: $text, axis: .vertical)
                     .lineLimit(1...6)
                     .font(.system(size: 16))
+                    .textFieldStyle(.plain)
                     .focused($focused)
                     .padding(.vertical, 9)
 
@@ -62,21 +59,30 @@ struct Composer: View {
         .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             if case .success(let urls) = result { loadFiles(urls) }
         }
-        .sheet(isPresented: $showCommands) {
-            CommandBrowser(commands: chat.commands) { c in
-                if c.acceptsArgs || !c.args.isEmpty {
-                    text = c.trigger + " "
-                    focused = true
-                } else {
-                    Task { await chat.send(c.trigger, attachments: []) }
+        .optionsSheet(isPresented: $showAttach) {
+            KitAction("Photo Library", systemImage: "photo.on.rectangle") { showPhotos = true }
+            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                KitAction("Camera", systemImage: "camera") { showCamera = true }
+            }
+            KitAction("Files", systemImage: "folder") { showFiles = true }
+            KitAction("Commands", systemImage: "command") {
+                browseCommands { c in
+                    if c.acceptsArgs || !c.args.isEmpty {
+                        text = c.trigger + " "
+                        focused = true
+                    } else {
+                        Task { await chat.send(c.trigger, attachments: []) }
+                    }
                 }
             }
-            .environment(\.characterColor, color)
         }
         .fullScreenCover(isPresented: $showCamera) {
             CameraPicker { image in
-                if let data = image.jpegData(compressionQuality: 0.85) {
-                    attachments.append(PendingAttachment(fileName: "Photo.jpg", mimeType: "image/jpeg", data: data))
+                Task {
+                    let a = await Task.detached(priority: .userInitiated) {
+                        image.jpegData(compressionQuality: 0.85).map { PendingAttachment(fileName: "Photo.jpg", mimeType: "image/jpeg", data: $0) }
+                    }.value
+                    if let a { attachments.append(a) }
                 }
             }
             .ignoresSafeArea()
@@ -94,6 +100,7 @@ struct Composer: View {
                     .frame(width: 34, height: 34)
                     .background(color, in: Circle())
             }
+            .buttonStyle(.plain)
             .padding(.bottom, 2)
         } else {
             Button(action: send) {
@@ -103,6 +110,7 @@ struct Composer: View {
                     .frame(width: 34, height: 34)
                     .background(canSend ? color : Color.white.opacity(0.12), in: Circle())
             }
+            .buttonStyle(.plain)
             .disabled(!canSend)
             .padding(.bottom, 2)
             .animation(.snappy, value: canSend)
@@ -136,6 +144,7 @@ struct Composer: View {
                                 .symbolRenderingMode(.palette)
                                 .foregroundStyle(.white, .black.opacity(0.6))
                         }
+                        .buttonStyle(.plain)
                         .offset(x: 6, y: -6)
                     }
                 }
@@ -153,9 +162,13 @@ struct Composer: View {
     private func loadPhotos(_ items: [PhotosPickerItem]) async {
         for item in items {
             guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
-            // Re-encode as JPEG so HEIC photos stay small and widely supported.
-            let jpeg = UIImage(data: data)?.jpegData(compressionQuality: 0.85) ?? data
-            attachments.append(PendingAttachment(fileName: "Photo.jpg", mimeType: "image/jpeg", data: jpeg))
+            // Re-encode as JPEG so HEIC photos stay small and widely supported. Off the main
+            // thread: decoding and encoding a full-size photo froze the composer for a moment.
+            let a = await Task.detached(priority: .userInitiated) {
+                let jpeg = UIImage(data: data)?.jpegData(compressionQuality: 0.85) ?? data
+                return PendingAttachment(fileName: "Photo.jpg", mimeType: "image/jpeg", data: jpeg)
+            }.value
+            attachments.append(a)
         }
         photoItems = []
     }

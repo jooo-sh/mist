@@ -50,7 +50,7 @@ extension GatewayConnection.State {
 
 struct ContactEditor: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
+    private var dismiss = SheetDismiss()
     @State var character: Character
     @State private var photoItem: PhotosPickerItem?
     @State private var newPhoto: UIImage?
@@ -68,103 +68,85 @@ struct ContactEditor: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    VStack(spacing: 12) {
-                        avatarPreview
-                        HStack(spacing: 16) {
-                            PhotosPicker(selection: $photoItem, matching: .images) {
-                                Text(previewPhoto == nil ? "Add photo" : "Change photo")
-                            }
-                            if previewPhoto != nil {
-                                Button("Remove", role: .destructive) { newPhoto = nil; removePhoto = true }
-                            }
-                        }
-                        .font(.subheadline.weight(.medium))
-                        .buttonStyle(.borderless)
+        KitPage(title: isNew ? "New character" : "Edit", leading: .cancel) {
+            KitGlassButton("Save", prominent: true) {
+                let wasNew = isNew
+                model.save(character, photo: newPhoto, removePhoto: removePhoto)
+                if wasNew { model.activate(character) }
+                dismiss()
+            }
+            .disabled(!valid)
+        } content: {
+            VStack(spacing: 14) {
+                avatarPreview
+                HStack(spacing: 10) {
+                    PhotosPicker(selection: $photoItem, matching: .images) {
+                        KitPillLabel(previewPhoto == nil ? "Add photo" : "Change photo")
                     }
-                    .frame(maxWidth: .infinity)
-                    .listRowBackground(Color.clear)
-                }
-
-                Section {
-                    TextField("Name", text: $character.name)
-                    TextField("About", text: $character.about, axis: .vertical).lineLimit(2...6)
-                }
-
-                Section("Color") {
-                    ColorPaletteRow(selection: $character.colorHex)
-                }
-
-                Section {
-                    Picker("Gateway", selection: $character.gatewayID) {
-                        if model.store.profiles.isEmpty { Text("None").tag(UUID?.none) }
-                        ForEach(model.store.profiles) { Text($0.name).tag(Optional($0.id)) }
-                    }
-                    if agents.isEmpty {
-                        TextField("Agent ID (blank for default)", text: Binding(
-                            get: { character.agentId ?? "" },
-                            set: { character.agentId = $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }))
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                    } else {
-                        Picker("Agent", selection: $character.agentId) {
-                            Text("Default").tag(String?.none)
-                            ForEach(agents, id: \.id) { a in
-                                Text(a.name == a.id ? a.id : "\(a.name) (\(a.id))").tag(Optional(a.id))
-                            }
-                            if let id = character.agentId, !agents.contains(where: { $0.id == id }) {
-                                Text(id).tag(Optional(id))
-                            }
-                        }
-                    }
-                } header: {
-                    Text("Connection")
-                } footer: {
-                    Text("Characters on the same gateway can talk to different OpenClaw agents. Manage gateways in Settings.")
-                }
-
-                if !isNew {
-                    Section {
-                        Button("Delete \(character.displayName)", role: .destructive) { confirmDelete = true }
-                    } footer: {
-                        Text("Chats stay on the gateway.")
+                    .buttonStyle(.plain)
+                    if previewPhoto != nil {
+                        KitPillButton("Remove", role: .destructive) { newPhoto = nil; removePhoto = true }
                     }
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(Theme.background)
-            .navigationTitle(isNew ? "New character" : "Edit")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        let wasNew = isNew
-                        model.save(character, photo: newPhoto, removePhoto: removePhoto)
-                        if wasNew { model.activate(character) }
-                        dismiss()
+            .frame(maxWidth: .infinity)
+
+            KitCard {
+                KitTextField("Name", text: $character.name)
+                KitTextField("About", text: $character.about, axis: .vertical)
+            }
+
+            KitSection("Color") {
+                ColorPaletteRow(selection: $character.colorHex).padding(.horizontal, 12)
+            }
+
+            KitSection("Connection", footer: "Characters on the same gateway can talk to different OpenClaw agents. Manage gateways in Settings.") {
+                KitChoiceRow(title: "Gateway", icon: "server.rack",
+                             options: model.store.profiles.isEmpty ? [UUID?.none] : model.store.profiles.map { Optional($0.id) },
+                             selection: $character.gatewayID) { id in
+                    model.store.profiles.first { $0.id == id }?.name ?? "None"
+                }
+                if agents.isEmpty {
+                    KitTextField("Agent ID (blank for default)", text: Binding(
+                        get: { character.agentId ?? "" },
+                        set: { character.agentId = $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }),
+                        monospaced: true)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } else {
+                    KitChoiceRow(title: "Agent", icon: "cpu", options: agentOptions, selection: $character.agentId) { id in
+                        guard let id else { return "Default" }
+                        guard let a = agents.first(where: { $0.id == id }) else { return id }
+                        return a.name == a.id ? a.id : "\(a.name) (\(a.id))"
                     }
-                    .disabled(!valid)
                 }
             }
-            .confirmationDialog("Delete \(character.displayName)?", isPresented: $confirmDelete, titleVisibility: .visible) {
-                Button("Delete", role: .destructive) {
-                    model.delete(character)
-                    dismiss()
+
+            if !isNew {
+                KitSection(footer: "Chats stay on the gateway.") {
+                    KitRow("Delete \(character.displayName)", icon: "trash", role: .destructive) { confirmDelete = true }
                 }
             }
-            .onChange(of: photoItem) { _, item in
-                Task {
-                    if let data = try? await item?.loadTransferable(type: Data.self), let img = UIImage(data: data) {
-                        newPhoto = img
-                        removePhoto = false
-                    }
-                }
-            }
-            .task(id: character.gatewayID) { agents = await model.agents(on: character.gatewayID) }
         }
+        .confirm("Delete \(character.displayName)?", isPresented: $confirmDelete, action: "Delete") {
+            model.delete(character)
+            dismiss()
+        }
+        .onChange(of: photoItem) { _, item in
+            Task {
+                if let data = try? await item?.loadTransferable(type: Data.self), let img = UIImage(data: data) {
+                    newPhoto = img
+                    removePhoto = false
+                }
+            }
+        }
+        .task(id: character.gatewayID) { agents = await model.agents(on: character.gatewayID) }
+    }
+
+    private var agentOptions: [String?] {
+        var ids: [String?] = [nil] + agents.map { Optional($0.id) }
+        if let id = character.agentId, !agents.contains(where: { $0.id == id }) { ids.append(id) }
+        return ids
     }
 
     @ViewBuilder private var avatarPreview: some View {

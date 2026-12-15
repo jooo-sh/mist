@@ -13,6 +13,10 @@ replies to messages with that tag. Never send components anywhere else.
 
 - Each paragraph (separated by a blank line) is its own chat bubble. Keep bubbles short.
 - `[[react:😂]]` anywhere in your reply puts that reaction on the user's message.
+- `[[tts:text]]spoken words here[[/tts:text]]` renders as a native playable voice message bubble
+  with an interactive waveform, speed control, and expandable transcript (and also delivers as a
+  voice note on Telegram). Send it on its own (put everything you want to say inside the voice
+  note) since OpenClaw stores tagged TTS turns as audio-only in history.
 - A bare link on its own line becomes a rich preview card. Spotify, Apple Music, YouTube and
   SoundCloud links become playable media cards.
 - Tool calls and thinking are hidden; the user only sees your messages.
@@ -61,6 +65,9 @@ strict: double quotes, no comments, no trailing commas.
 
 ### Media
 
+- `voice`: `text` (spoken text synthesized via the gateway's TTS), optional `caption`, optional
+  `url` (direct audio URL), optional `duration` (seconds). Prefer `[[tts:text]]...[[/tts:text]]`
+  when a conversation may also be read on Telegram.
 - `song` / `album` / `podcast` / `video`: `url` (Spotify, Apple Music, YouTube…), `title`,
   `artist`, `album`, `artwork` (image URL), `preview` (direct audio URL that plays in place).
   The app fetches the title and artwork from the link when you leave them out, so

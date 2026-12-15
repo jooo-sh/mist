@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import UIKit
 
 struct SessionRow: Identifiable, Equatable {
@@ -42,8 +43,31 @@ struct PendingAttachment: Identifiable, Equatable {
     let fileName: String
     let mimeType: String
     let data: Data
+    /// A small preview made once. Decoding the full photo here on every composer redraw
+    /// (each keystroke) cost a full-resolution decode per attachment.
+    let thumbnail: UIImage?
     var isImage: Bool { mimeType.hasPrefix("image/") }
-    var thumbnail: UIImage? { isImage ? UIImage(data: data) : nil }
+
+    init(fileName: String, mimeType: String, data: Data) {
+        self.fileName = fileName
+        self.mimeType = mimeType
+        self.data = data
+        thumbnail = mimeType.hasPrefix("image/") ? Self.downsample(data, maxPixels: 192) : nil
+    }
+
+    static func == (a: Self, b: Self) -> Bool { a.id == b.id }
+
+    private static func downsample(_ data: Data, maxPixels: Int) -> UIImage? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceShouldCacheImmediately: true,
+                  kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+              ] as CFDictionary)
+        else { return nil }
+        return UIImage(cgImage: cg)
+    }
 }
 
 /// The message bubble currently lifted for a reaction.
@@ -79,7 +103,8 @@ final class GatewayChat {
 
     // Live run
     var runId: String?
-    var streamingText = ""
+    /// Raw in-flight reply text. No view reads it (only `liveBubbles`), so it isn't observed.
+    @ObservationIgnored var streamingText = ""
     /// Completed bubbles revealed so far for the in-flight reply (paced so multi-bubble replies land naturally).
     var liveBubbles: [ReplySegment] = []
     var liveTools: [ToolCall] = []
@@ -103,6 +128,7 @@ final class GatewayChat {
 
     private struct PendingFinal {
         let text: String
+        let parts: [MessagePart]
         let timestamp: Date
         let runId: String?
         let segments: [ReplySegment]
@@ -214,7 +240,7 @@ final class GatewayChat {
                 ?? sessions.first { $0.isMain && agent == nil && $0.key == "agent:main:main" }
             mainKey = main?.key ?? agent.map { "agent:\($0):main" } ?? sessions.first?.key
             if let main {
-                onMainPreview?(main.preview.map { MessageText.cleanAssistant(MessageText.stripVia($0)).0 }, main.updatedAt)
+                onMainPreview?(main.preview.map { MessageText.previewText($0) }, main.updatedAt)
             }
             lastError = nil
         } catch {
@@ -267,8 +293,18 @@ final class GatewayChat {
             // Keep locally committed messages the server copy doesn't have yet, so a reply never
             // blinks out while history catches up.
             let recent = fresh.suffix(12).map(\.plainText)
-            let pending = messages.filter { m in
-                (m.id.hasPrefix("local-") || m.id.hasPrefix("pending-")) && !recent.contains { $0.contains(m.plainText) }
+            var pending: [ChatMessage] = []
+            for m in messages where m.id.hasPrefix("local-") || m.id.hasPrefix("pending-") {
+                // A reply from a run the server already has: use whichever copy is complete. OpenClaw
+                // writes a TTS reply's text first and attaches the audio later, and older gateways
+                // keep only the audio, so the server copy can briefly (or forever) lack a part the
+                // live reply showed. Swapping in place keeps its spot in the conversation.
+                if let run = m.runId, let i = fresh.lastIndex(where: { $0.runId == run && $0.role == m.role }) {
+                    if !Self.covers(fresh[i], m) { fresh[i] = m }
+                    continue
+                }
+                if !m.plainText.isEmpty && recent.contains(where: { $0.contains(m.plainText) }) { continue }
+                pending.append(m)
             }
             fresh.append(contentsOf: pending)
             if pendingFinal != nil {
@@ -379,15 +415,22 @@ final class GatewayChat {
             case "delta":
                 let full = (p["message"] != nil && p["message"] != .null) ? TranscriptParser.text(of: p["message"]) : nil
                 let next: String
+                var appended: String?
                 if let full { next = full }
                 else if p["replace"]?.bool == true { next = p["deltaText"]?.string ?? "" }
-                else { next = streamingText + (p["deltaText"]?.string ?? "") }
+                else {
+                    appended = p["deltaText"]?.string ?? ""
+                    next = streamingText + appended!
+                }
                 // The gateway ends a stream with an empty `replace` just before `final`; keep
                 // what's on screen instead of flashing back to the typing dots.
-                if next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !streamingText.isEmpty { break }
+                if !streamingText.isEmpty && next.allSatisfy(\.isWhitespace) { break }
+                // Re-segmenting the whole reply on every token made long replies quadratic;
+                // only do it when this token could have finished a bubble.
+                let resegment = Self.mayFinishBubble(old: streamingText, new: next, appended: appended)
                 streamingText = next
                 setStatus("is typing")
-                scheduleReveal()
+                if resegment { scheduleReveal() }
             case "final":
                 enqueueFinal(p["message"])
             case "aborted", "error":
@@ -424,15 +467,35 @@ final class GatewayChat {
     /// Hands the `final` event to the bubble pacer so multi-bubble replies land one by one
     /// with a natural typing pause instead of jumping onto screen all at once.
     private func enqueueFinal(_ message: JSONValue?) {
+        let baseID = "local-\(runId ?? UUID().uuidString)"
+        let parsedParts = message.map { TranscriptParser.parts(of: $0, baseID: baseID) } ?? []
         let text = message.map { TranscriptParser.text(of: $0) } ?? streamingText
+        let parts: [MessagePart]
+        if !parsedParts.isEmpty {
+            parts = parsedParts
+        } else if !text.isEmpty {
+            parts = [.text(id: "\(baseID)-0", text)]
+        } else {
+            parts = []
+        }
         let ts = message?["timestamp"]?.double.map { Date(timeIntervalSince1970: $0 / 1000) } ?? .now
         if !text.isEmpty {
             onAssistantReply?(text, selectedKey, selectedTitle)
         }
         let cleaned = MessageText.cleanAssistant(text).0
-        let segments = cleaned.isEmpty ? [] : ReplySegmenter.split(cleaned, baseID: "live")
-        let final = PendingFinal(text: text, timestamp: ts, runId: runId, segments: segments)
-        if segments.count <= liveBubbles.count + 1 && lastRevealAt == nil {
+        var segments = cleaned.isEmpty ? [] : ReplySegmenter.split(cleaned, baseID: "live")
+        // Same order as the committed parts: spoken replies lead with the voice note.
+        let voiceFirst = message.flatMap(TranscriptParser.spokenText(of:)) != nil
+        let voices: [ReplySegment] = parts.enumerated().compactMap { i, part in
+            guard case .audio(_, let url, _, let transcript) = part else { return nil }
+            return .voice(id: "live-audio-\(i)", VoiceNotePayload(text: transcript, gatewayPath: url))
+        }
+        segments = voiceFirst ? voices + segments : segments + voices
+        let final = PendingFinal(text: text, parts: parts, timestamp: ts, runId: runId, segments: segments)
+        let prefixMatches = liveBubbles.indices.allSatisfy { i in
+            i < segments.count && Self.sameContent(liveBubbles[i], segments[i])
+        }
+        if !prefixMatches || (segments.count <= liveBubbles.count + 1 && lastRevealAt == nil) {
             commitPendingFinal(final)
             return
         }
@@ -440,14 +503,79 @@ final class GatewayChat {
         scheduleReveal()
     }
 
+    private static func sameContent(_ a: ReplySegment, _ b: ReplySegment) -> Bool {
+        switch (a, b) {
+        case (.text(_, let x), .text(_, let y)): return x == y
+        case (.voice(_, let x), .voice(_, let y)): return x == y
+        case (.component(_, let x), .component(_, let y)): return x == y
+        default: return false
+        }
+    }
+
+    /// Whether the server's copy of a reply shows everything the local copy did: a voice note
+    /// (audio, or a `[[tts:text]]` block) and any text bubbles around it.
+    private static func covers(_ server: ChatMessage, _ local: ChatMessage) -> Bool {
+        let s = visibleKinds(server), l = visibleKinds(local)
+        return (s.voice || !l.voice) && (s.text || !l.text)
+    }
+
+    private static func visibleKinds(_ message: ChatMessage) -> (voice: Bool, text: Bool) {
+        var voice = false, text = false
+        for part in message.parts {
+            switch part {
+            case .audio: voice = true
+            case .text(_, let raw):
+                for seg in ReplySegmenter.split(MessageText.cleanAssistant(raw).0, baseID: "kinds") {
+                    switch seg {
+                    case .voice: voice = true
+                    case .text(_, let s):
+                        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !t.isEmpty, t.caseInsensitiveCompare("Audio reply") != .orderedSame { text = true }
+                    default: text = true
+                    }
+                }
+            case .image: text = true
+            default: break
+            }
+        }
+        return (voice, text)
+    }
+
     /// Commits the finished reply into `messages` (no gap while history reloads),
     /// then refreshes history quietly so ids and anything from other clients line up.
     private func commitPendingFinal(_ final: PendingFinal, reload: Bool = true) {
         var added: [ChatMessage] = []
         if let u = optimisticUser { added.append(u) }
-        if !final.text.isEmpty {
+        if !final.parts.isEmpty {
             let id = "local-\(final.runId ?? UUID().uuidString)"
-            added.append(ChatMessage(id: id, role: .assistant, parts: [.text(id: "\(id)-0", final.text)], timestamp: final.timestamp))
+            let existing = messages.first { $0.id == id }
+            var mergedParts = final.parts
+
+            // If OpenClaw fires a second `final` for the same run without the audio/TTS part
+            // (e.g. a stripped text-only follow-up), keep any voice note from the first `final`
+            // instead of dropping it.
+            if let existing {
+                let newHasAudio = mergedParts.contains { if case .audio = $0 { true } else { false } }
+                let newHasTtsTag = mergedParts.contains {
+                    if case .text(_, let t) = $0 { return t.localizedCaseInsensitiveContains("[[tts") }
+                    return false
+                }
+                if !newHasAudio && !newHasTtsTag {
+                    let oldAudio = existing.parts.filter { if case .audio = $0 { true } else { false } }
+                    if !oldAudio.isEmpty {
+                        mergedParts.insert(contentsOf: oldAudio, at: 0)
+                    } else if let oldText = existing.parts.first(where: {
+                        if case .text(_, let t) = $0 { return t.localizedCaseInsensitiveContains("[[tts") }
+                        return false
+                    }) {
+                        // Preserve the richer raw reply that included the [[tts:text]] block.
+                        mergedParts = [oldText]
+                    }
+                }
+                messages.removeAll { $0.id == id }
+            }
+
+            added.append(ChatMessage(id: id, role: .assistant, parts: mergedParts, timestamp: final.timestamp, runId: final.runId))
         }
         if !added.isEmpty {
             // Only the new rows (and the user message a `[[react:…]]` attaches to) need cleaning;
@@ -518,6 +646,26 @@ final class GatewayChat {
         }
     }
 
+    /// Whether new streamed text could change which bubbles are complete. Bubble, list and fence
+    /// boundaries are decided by line breaks and the first few characters of a line, so text
+    /// added past the start of the current line can't finish a bubble. Every newline and the
+    /// `final` event still re-segment, so nothing is ever missed, at most held until the next line.
+    nonisolated static func mayFinishBubble(old: String, new: String, appended: String?) -> Bool {
+        let added: Substring.UTF8View
+        if let appended {
+            added = appended[...].utf8
+        } else {
+            guard new.utf8.count >= old.utf8.count, new.utf8.starts(with: old.utf8) else { return true }
+            added = new[...].utf8.dropFirst(old.utf8.count)
+        }
+        if added.contains(where: { $0 == 10 || $0 == 13 }) { return true }
+        let lineStart = old.lastIndex(where: \.isNewline).map { old.index(after: $0) } ?? old.startIndex
+        return old[lineStart...].drop(while: \.isWhitespace).prefix(lineHead).count < lineHead
+    }
+
+    /// Characters at the start of a line that can affect segmentation (`- `, `12. `, a fence and its language).
+    nonisolated static let lineHead = 16
+
     private static func pacingDelay(for segment: ReplySegment) -> Duration {
         baseDelay(for: segment) * AppSettings.shared.replyPacing.scale
     }
@@ -527,9 +675,9 @@ final class GatewayChat {
         case .text(_, let text):
             let ms = min(1050, 500 + text.count * 4)
             return .milliseconds(ms)
-        case .component:
+        case .component, .voice:
             return .milliseconds(700)
-        case .building, .invalid:
+        case .building, .buildingVoice, .invalid:
             return .milliseconds(500)
         }
     }

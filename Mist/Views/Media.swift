@@ -66,6 +66,7 @@ final class PreviewPlayer {
 
     func toggle(_ url: URL) {
         if playing == url { stop(); return }
+        VoiceNotePlayer.shared.stop()
         stop()
         try? AVAudioSession.sharedInstance().setCategory(.playback)
         try? AVAudioSession.sharedInstance().setActive(true)
@@ -92,6 +93,7 @@ final class PreviewPlayer {
         player = nil
         playing = nil
         progress = 0
+        BackgroundKeepAlive.shared.mistAudioStopped()
     }
 }
 

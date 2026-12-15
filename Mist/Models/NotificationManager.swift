@@ -4,9 +4,10 @@ import SwiftUI
 import UIKit
 import UserNotifications
 
-/// Manages native iOS Communication Notifications (with sender profile pictures),
-/// inline replies, notification taps, per-character mute state, and short background
-/// grace periods while an agent reply is in flight.
+/// Manages reply alerts: Mist's own in-app banner while the app is open, native iOS
+/// Communication Notifications (with sender profile pictures) while it's in the background,
+/// inline replies, notification taps, per-character mute state, and the background keep-alive
+/// that holds the gateway connection open so alerts arrive instantly.
 @MainActor
 @Observable
 final class NotificationManager {
@@ -17,7 +18,16 @@ final class NotificationManager {
     var isEnabled: Bool {
         didSet { UserDefaults.standard.set(isEnabled, forKey: Keys.enabled) }
     }
+    /// Keep the gateway connection open in the background so replies notify instantly.
+    var stayConnected: Bool {
+        didSet {
+            UserDefaults.standard.set(stayConnected, forKey: Keys.stayConnected)
+            if !stayConnected { keepAlive.stop() }
+        }
+    }
     private(set) var mutedCharacterIDs: Set<UUID> = []
+    /// The in-app banner currently on screen.
+    private(set) var banner: InAppBanner?
 
     private weak var model: AppModel?
     private let center = UNUserNotificationCenter.current()
@@ -25,10 +35,12 @@ final class NotificationManager {
     private var isAppActive = true
     private var unreadCount = 0
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    private let keepAlive = BackgroundKeepAlive.shared
 
     private enum Keys {
         static let enabled = "notifications.enabled"
         static let muted = "notifications.mutedCharacters"
+        static let stayConnected = "notifications.stayConnected"
     }
 
     init() {
@@ -37,6 +49,7 @@ final class NotificationManager {
         } else {
             isEnabled = UserDefaults.standard.bool(forKey: Keys.enabled)
         }
+        stayConnected = UserDefaults.standard.object(forKey: Keys.stayConnected) as? Bool ?? true
         let rawMuted = UserDefaults.standard.stringArray(forKey: Keys.muted) ?? []
         mutedCharacterIDs = Set(rawMuted.compactMap(UUID.init(uuidString:)))
 
@@ -102,6 +115,7 @@ final class NotificationManager {
         switch phase {
         case .active:
             isAppActive = true
+            keepAlive.stop()
             endBackgroundTask()
             clearBadge()
             if let id = model?.activeCharacter?.id {
@@ -112,7 +126,10 @@ final class NotificationManager {
             isAppActive = false
         case .background:
             isAppActive = false
-            if hasRunningChat {
+            banner = nil
+            if isEnabled, stayConnected, isAuthorized {
+                keepAlive.start()
+            } else if hasRunningChat {
                 beginBackgroundTaskIfNeeded()
             }
         @unknown default:
@@ -173,6 +190,14 @@ final class NotificationManager {
 
         let photo = model.characters.photos[characterID]
         let subtitle = (sessionTitle != nil && sessionTitle != "Main chat") ? sessionTitle : nil
+
+        // While the app is open, use Mist's own banner instead of an iOS notification.
+        if isAppActive && UIApplication.shared.applicationState == .active {
+            showBanner(InAppBanner(characterID: characterID, title: character.displayName,
+                                   subtitle: subtitle, body: body, sessionKey: sessionKey))
+            return
+        }
+
         Task {
             await postCommunicationNotification(
                 character: character,
@@ -189,10 +214,42 @@ final class NotificationManager {
         }
     }
 
+    // MARK: - In-App Banner
+
+    func showBanner(_ banner: InAppBanner) {
+        Haptics.impact(.medium)
+        self.banner = banner
+    }
+
+    func dismissBanner() {
+        banner = nil
+    }
+
+    /// Shows the in-app banner as a reply from the active character would look.
+    func sendTestBanner() {
+        guard let character = model?.activeCharacter ?? model?.characters.characters.first else { return }
+        showBanner(InAppBanner(characterID: character.id, title: character.displayName, subtitle: nil,
+                               body: "This is how replies look while Mist is open.", sessionKey: nil))
+    }
+
+    /// Opens a conversation from a banner or notification tap.
+    func openConversation(characterID: UUID, sessionKey: String?) {
+        guard let model, let character = model.characters.character(characterID) else { return }
+        model.drawerOpen = false
+        model.showingContact = false
+        model.showingSettings = false
+        model.activate(character)
+        clearDelivered(for: characterID)
+        if let sessionKey, let chat = model.chat(for: character), chat.selectedKey != sessionKey {
+            Task { await chat.open(sessionKey) }
+        }
+    }
+
     /// Sends a real native Communication Notification so the user can preview
-    /// how alerts with profile pictures look on their device.
+    /// how alerts with profile pictures look on their device. Only shows once the app is
+    /// in the background, so the delay leaves time to leave the app or lock the phone.
     @discardableResult
-    func sendTestNotification(delay: TimeInterval = 0.25) async -> Bool {
+    func sendTestNotification(delay: TimeInterval = 5) async -> Bool {
         if authorizationStatus == .notDetermined {
             let granted = await requestAuthorization()
             guard granted else { return false }
@@ -352,14 +409,7 @@ final class NotificationManager {
         }
 
         if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
-            model.drawerOpen = false
-            model.showingContact = false
-            model.showingSettings = false
-            model.activate(character)
-            clearDelivered(for: characterID)
-            if let sessionKey, let chat = model.chat(for: character), chat.selectedKey != sessionKey {
-                Task { await chat.open(sessionKey) }
-            }
+            openConversation(characterID: characterID, sessionKey: sessionKey)
         }
     }
 
@@ -381,6 +431,11 @@ final class NotificationManager {
             case .text(_, let t):
                 let plain = stripMarkdown(t).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !plain.isEmpty { textChunks.append(plain) }
+            case .voice(_, let payload):
+                if firstComponentType == nil {
+                    firstComponentType = "voice"
+                    firstComponentTitle = payload.caption
+                }
             case .component(_, let node):
                 if firstComponentType == nil {
                     firstComponentType = node.type
@@ -425,6 +480,7 @@ final class NotificationManager {
         case "poll": "Sent a poll"
         case "chart", "sparkline": "Sent a chart"
         case "song", "track", "album": "Shared music"
+        case "voice", "audio": "Sent a voice message"
         case "video": "Shared a video"
         case "map": "Shared a location"
         case "checklist": "Sent a checklist"
@@ -559,7 +615,8 @@ private final class DelegateProxy: NSObject, UNUserNotificationCenterDelegate, @
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        [.banner, .sound, .list]
+        // In the app, replies show as Mist's own banner instead.
+        []
     }
 
     func userNotificationCenter(

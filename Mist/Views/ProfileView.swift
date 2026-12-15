@@ -13,6 +13,7 @@ struct ProfileView: View {
     @State private var library = ChatLibrary(messages: [])
     @State private var tab: LibraryTab = .media
     @State private var confirmDelete = false
+    @State private var showingMore = false
     @Namespace private var tabPill
 
     enum LibraryTab: String, CaseIterable { case media = "Media", components = "Components", links = "Links" }
@@ -67,13 +68,26 @@ struct ProfileView: View {
             }
         }
         .background(Theme.background.ignoresSafeArea())
-        .sheet(item: $editing) { ContactEditor(character: $0) }
-        .confirmationDialog("Delete \(character?.displayName ?? "")?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete", role: .destructive) {
-                if let c = character { model.delete(c) }
-                dismiss()
+        .optionsSheet(isPresented: $showingMore, title: character?.displayName) {
+            if let c = character {
+                KitAction("Edit", systemImage: "pencil") { editing = c }
+                let muted = model.notifications.isMuted(c.id)
+                KitAction(muted ? "Unmute notifications" : "Mute notifications",
+                          systemImage: muted ? "bell" : "bell.slash") {
+                    model.notifications.toggleMute(for: c.id)
+                }
+                if let agent = c.agentId {
+                    KitAction("Copy agent ID", systemImage: "doc.on.doc") { UIPasteboard.general.string = agent }
+                }
+                KitAction("Delete \(c.displayName)", systemImage: "trash", role: .destructive) { confirmDelete = true }
             }
         }
+        .confirm("Delete \(character?.displayName ?? "")?", isPresented: $confirmDelete,
+                 message: "Chats stay on the gateway.", action: "Delete") {
+            if let c = character { model.delete(c) }
+            dismiss()
+        }
+        .appSheet(item: $editing) { ContactEditor(character: $0).environment(model) }
     }
 
     // MARK: Hero
@@ -156,20 +170,7 @@ struct ProfileView: View {
                 model.activate(c)
                 chat?.connection.reconnectNow()
             }
-            Menu {
-                Button("Edit", systemImage: "pencil") { editing = c }
-                let muted = model.notifications.isMuted(c.id)
-                Button(muted ? "Unmute notifications" : "Mute notifications",
-                       systemImage: muted ? "bell" : "bell.slash") {
-                    model.notifications.toggleMute(for: c.id)
-                }
-                if let agent = c.agentId {
-                    Button("Copy agent ID", systemImage: "doc.on.doc") { UIPasteboard.general.string = agent }
-                }
-                Button("Delete \(c.displayName)", systemImage: "trash", role: .destructive) { confirmDelete = true }
-            } label: {
-                actionLabel("ellipsis", "More")
-            }
+            action("ellipsis", "More") { showingMore = true }
         }
     }
 

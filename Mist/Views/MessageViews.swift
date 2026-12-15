@@ -57,6 +57,9 @@ struct AssistantBubbleBody: View {
     }
 }
 
+/// Keeps bubbles readable on wide windows (Mac, iPad); phones never reach it.
+let maxMessageWidth: CGFloat = 640
+
 struct UserBubble: View {
     let message: ChatMessage
     var chat: GatewayChat?
@@ -79,6 +82,7 @@ struct UserBubble: View {
             }
         }
         .padding(.leading, 56)
+        .frame(maxWidth: maxMessageWidth, alignment: .trailing)
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
 }
@@ -94,11 +98,16 @@ struct AssistantTurn: View {
                     ReplyContent(text: t, partID: id, chat: chat)
                 case .image(_, let caption):
                     Label(caption, systemImage: "photo").font(.footnote).foregroundStyle(Theme.secondaryText)
+                case .audio(_, let url, _, let transcript):
+                    VoiceNoteBubble(payload: VoiceNotePayload(text: transcript, gatewayPath: url))
+                        .padding(.trailing, 40)
+                        .padding(.vertical, 2)
                 case .thinking, .tool:
                     EmptyView()
                 }
             }
         }
+        .frame(maxWidth: maxMessageWidth, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -144,6 +153,12 @@ struct ReplySegmentsView: View {
                     } else {
                         AssistantBubble(text: t, chat: partID == nil ? nil : chat, partID: partID == nil ? nil : id)
                     }
+                case .voice(_, let payload):
+                    VoiceNoteBubble(payload: payload)
+                        .padding(.trailing, 40)
+                        .padding(.vertical, 2)
+                case .buildingVoice:
+                    BuildingVoiceNote().padding(.trailing, 40)
                 case .component(let id, let json):
                     GenUIView(node: json)
                         .environment(\.genUIKey, chat?.reactionKey(id) ?? id)

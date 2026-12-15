@@ -21,10 +21,11 @@ enum MessagePart: Identifiable, Equatable {
     case thinking(id: String, String)
     case tool(ToolCall)
     case image(id: String, caption: String)
+    case audio(id: String, url: String, fileName: String?, transcript: String?)
 
     var id: String {
         switch self {
-        case .text(let id, _), .thinking(let id, _), .image(let id, _): return id
+        case .text(let id, _), .thinking(let id, _), .image(let id, _), .audio(let id, _, _, _): return id
         case .tool(let t): return "tool-\(t.id)"
         }
     }
@@ -38,10 +39,13 @@ struct ChatMessage: Identifiable, Equatable {
     var timestamp: Date?
     /// Emoji the character reacted with (`[[react:…]]` in their reply), shown on this message.
     var agentReaction: String?
+    /// OpenClaw run that produced this reply (`__openclaw.runId` in history, `local-<runId>` live),
+    /// so a locally committed reply can be matched to its server copy exactly.
+    var runId: String?
 
-    /// Text, images and components only: tool calls and thinking stay hidden.
+    /// Text, images, audio and components only: tool calls and thinking stay hidden.
     var isVisible: Bool {
-        parts.contains { switch $0 { case .text, .image: true; default: false } }
+        parts.contains { switch $0 { case .text, .image, .audio: true; default: false } }
     }
 
     var plainText: String {
@@ -60,6 +64,8 @@ enum TranscriptParser {
             let rawRole = row["role"]?.string ?? "assistant"
             let rowId = row["__openclaw"]?["id"]?.string ?? "row-\(rowIndex)"
             let ts = row["timestamp"]?.double.map { Date(timeIntervalSince1970: $0 / 1000) }
+            let runId = row["__openclaw"]?["runId"]?.string
+            let spoken = spokenText(of: row)
             var parts: [MessagePart] = []
 
             let blocks: [JSONValue]
@@ -93,9 +99,19 @@ enum TranscriptParser {
                     }
                 case "image":
                     parts.append(.image(id: pid, caption: b["alt"]?.string ?? b["fileName"]?.string ?? "Image"))
+                case "audio":
+                    if let url = b["url"]?.string ?? b["openUrl"]?.string, !url.isEmpty {
+                        parts.append(.audio(
+                            id: pid,
+                            url: url,
+                            fileName: b["fileName"]?.string,
+                            transcript: b["transcript"]?.string ?? b["caption"]?.string ?? spoken
+                        ))
+                    }
                 default: break
                 }
             }
+            if spoken != nil { parts = voiceFirst(parts) }
 
             if rawRole == "toolResult" || rawRole == "tool" {
                 // Standalone tool result rows: attach and skip.
@@ -111,9 +127,10 @@ enum TranscriptParser {
             if role == .assistant, let last = out.indices.last, out[last].role == .assistant {
                 let base = out[last].parts.count
                 out[last].parts.append(contentsOf: parts)
+                if out[last].runId == nil { out[last].runId = runId }
                 index(parts, msg: last, offset: base, into: &toolIndex)
             } else {
-                out.append(ChatMessage(id: rowId, role: role, parts: parts, timestamp: ts))
+                out.append(ChatMessage(id: rowId, role: role, parts: parts, timestamp: ts, runId: runId))
                 index(parts, msg: out.count - 1, offset: 0, into: &toolIndex)
             }
         }
@@ -139,6 +156,17 @@ enum TranscriptParser {
                 }
             }
             out[i].parts.removeAll { if case .text(_, let t) = $0 { t.isEmpty } else { false } }
+            // OpenClaw attaches a literal "Audio reply" text block alongside outgoing TTS audio;
+            // hide that placeholder when the native audio bubble is present in the same message.
+            let hasAudio = out[i].parts.contains { if case .audio = $0 { true } else { false } }
+            if hasAudio {
+                out[i].parts.removeAll {
+                    if case .text(_, let t) = $0 {
+                        return t.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare("Audio reply") == .orderedSame
+                    }
+                    return false
+                }
+            }
             if out[i].role == .user { lastUser = i }
         }
         return out.filter { !$0.parts.isEmpty }
@@ -171,6 +199,54 @@ enum TranscriptParser {
             .compactMap { $0["type"]?.string == "text" ? $0["text"]?.string : nil }
             .joined()
     }
+
+    /// The `[[tts:text]]` OpenClaw spoke for this reply. History drops it from the visible content
+    /// but keeps it under `openclawDelivery.tts.text`.
+    static func spokenText(of message: JSONValue) -> String? {
+        guard let t = message["openclawDelivery"]?["tts"]?["text"]?.string,
+              !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return t
+    }
+
+    /// OpenClaw stores a TTS reply as its leftover text followed by the audio; agents speak first
+    /// and follow up in text, so show the voice note first.
+    private static func voiceFirst(_ parts: [MessagePart]) -> [MessagePart] {
+        let isAudio: (MessagePart) -> Bool = { if case .audio = $0 { true } else { false } }
+        return parts.filter(isAudio) + parts.filter { !isAudio($0) }
+    }
+
+    /// Extracts visible parts (`text`, `image`, `audio`) from a single `chat` event message payload.
+    static func parts(of message: JSONValue?, baseID: String) -> [MessagePart] {
+        guard let message else { return [] }
+        let spoken = spokenText(of: message)
+        if let s = message["content"]?.string ?? message["text"]?.string {
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? [] : [.text(id: "\(baseID)-0", s)]
+        }
+        var out: [MessagePart] = []
+        for (i, b) in (message["content"]?.array ?? []).enumerated() {
+            let pid = "\(baseID)-\(i)"
+            switch b["type"]?.string {
+            case "text":
+                if let t = b["text"]?.string, !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    out.append(.text(id: pid, t))
+                }
+            case "image":
+                out.append(.image(id: pid, caption: b["alt"]?.string ?? b["fileName"]?.string ?? "Image"))
+            case "audio":
+                if let url = b["url"]?.string ?? b["openUrl"]?.string, !url.isEmpty {
+                    out.append(.audio(
+                        id: pid,
+                        url: url,
+                        fileName: b["fileName"]?.string,
+                        transcript: b["transcript"]?.string ?? b["caption"]?.string ?? spoken
+                    ))
+                }
+            default: break
+            }
+        }
+        return spoken == nil ? out : voiceFirst(out)
+    }
 }
 
 enum MessageText {
@@ -180,15 +256,126 @@ enum MessageText {
 
     /// Removes a leading `[via …]` delivery tag from user messages.
     static func stripVia(_ text: String) -> String {
-        text.replacing(#/^\s*\[via [^\]]*\]\s*/#, with: "")
+        // Hand-rolled `^\s*\[via [^\]]*\]\s*`: Swift Regex is slow enough to show up per message.
+        let body = text.drop(while: \.isWhitespace)
+        guard body.hasPrefix("[via "), let close = body.firstIndex(of: "]") else { return text }
+        return String(body[body.index(after: close)...].drop(while: \.isWhitespace))
     }
 
-    /// Returns visible text and the first `[[react:emoji]]`, dropping other `[[tag]]` directives.
+    /// Returns visible text and the first `[[react:emoji]]`, dropping other `[[tag]]` directives
+    /// while preserving `[[tts:text]]...[[/tts:text]]` and `[[tts]]` markers for `ReplySegmenter`.
     static func cleanAssistant(_ text: String) -> (String, String?) {
-        let reaction = text.firstMatch(of: #/\[\[\s*react\s*:\s*([^\]]+?)\s*\]\]/#).map { String($0.1) }
-        var t = text.replacing(#/\[\[\s*[a-z_]+(?:\s*:[^\]]*)?\]\]/#, with: "")
+        var t = text
+        var reaction: String?
+        // Runs on streamed replies, so this is a hand-written scan rather than Swift Regex
+        // (about 50x slower here). Most replies have no directives at all.
+        if text.contains("[[") { (t, reaction) = stripDirectives(text) }
         t = t.trimmingCharacters(in: .whitespacesAndNewlines)
         if silentReplies.contains(t) { t = "" }
         return (t, reaction)
+    }
+
+    /// Plain one-line preview text for the drawer and session list (replaces voice blocks cleanly).
+    static func previewText(_ text: String) -> String {
+        let cleaned = cleanAssistant(stripVia(text)).0
+        guard cleaned.localizedCaseInsensitiveContains("[[tts") else { return cleaned }
+        let segments = ReplySegmenter.split(cleaned, baseID: "preview")
+        var parts: [String] = []
+        for seg in segments {
+            switch seg {
+            case .text(_, let t):
+                let s = t.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !s.isEmpty { parts.append(s) }
+            case .voice:
+                parts.append("Voice message")
+            default: break
+            }
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Removes every `[[name]]` / `[[name: value]]` directive (`\[\[\s*[a-z_]+(?:\s*:[^\]]*)?\]\]`)
+    /// except `[[tts:text]]` / `[[/tts:text]]` / `[[tts]]` voice markers, and returns the value
+    /// of the first `[[react: emoji]]`.
+    private static func stripDirectives(_ text: String) -> (String, String?) {
+        let u = text.utf8
+        let open = UInt8(ascii: "["), close = UInt8(ascii: "]")
+
+        /// The directive starting at `i` (which holds `[[`): its name, value, raw inner, and end, or nil.
+        func directive(at i: String.Index) -> (name: Substring, value: Substring?, closing: Bool, end: String.Index)? {
+            let innerStart = u.index(i, offsetBy: 2)
+            // Directives can't contain `]`, so one ends at the first `]`, which must be doubled.
+            guard let c = u[innerStart...].firstIndex(of: close) else { return nil }
+            let after = u.index(after: c)
+            guard after < u.endIndex, u[after] == close else { return nil }
+            var inner = text[innerStart..<c].drop(while: \.isWhitespace)
+            let closing = inner.first == "/"
+            if closing { inner = inner.dropFirst().drop(while: \.isWhitespace) }
+            let name = inner.prefix { $0 == "_" || ($0.isASCII && $0.isLowercase) }
+            guard !name.isEmpty else { return nil }
+            let rest = inner[name.endIndex...]
+            let end = u.index(after: after)
+            if rest.isEmpty { return (name, nil, closing, end) }
+            let colon = rest.drop(while: \.isWhitespace)
+            guard colon.first == ":" else { return nil }
+            return (name, colon.dropFirst(), closing, end)
+        }
+
+        /// Whether a directive is a TTS voice marker that `ReplySegmenter` should consume.
+        func isVoiceDirective(_ d: (name: Substring, value: Substring?, closing: Bool, end: String.Index)) -> Bool {
+            guard d.name == "tts" else { return false }
+            let v = d.value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if d.closing { return v == "text" || v == nil }
+            return v == nil || v == "text" || (v?.contains("=") == true)
+        }
+
+        /// Next `[[` at or after `i`.
+        func nextOpen(_ i: String.Index) -> String.Index? {
+            var j = i
+            while let k = u[j...].firstIndex(of: open) {
+                let n = u.index(after: k)
+                if n < u.endIndex, u[n] == open { return k }
+                j = n
+            }
+            return nil
+        }
+
+        var reaction: String?
+        var i = u.startIndex
+        while reaction == nil, let o = nextOpen(i) {
+            if let d = directive(at: o), !d.closing, d.name == "react",
+               let v = d.value?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
+                reaction = v
+            }
+            i = u.index(after: o)
+        }
+
+        var out = ""
+        out.reserveCapacity(u.count)
+        var copied = u.startIndex
+        i = u.startIndex
+        while let o = nextOpen(i) {
+            if let d = directive(at: o) {
+                if isVoiceDirective(d) {
+                    i = d.end
+                } else {
+                    out += text[copied..<o]
+                    copied = d.end
+                    i = d.end
+                }
+            } else {
+                i = u.index(after: o)
+            }
+        }
+        out += text[copied...]
+        return (out, reaction)
+    }
+
+    /// Cuts a `[[tag` that's still being typed at the end of a streamed reply
+    /// (same as replacing `\[\[[^\]]*$` with nothing).
+    static func dropUnclosedTag(_ text: String) -> String {
+        let afterClose = text.lastIndex(of: "]").map { text.index(after: $0) } ?? text.startIndex
+        guard let open = text[afterClose...].range(of: "[[") else { return text }
+        return String(text[..<open.lowerBound])
     }
 }

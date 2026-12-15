@@ -8,27 +8,57 @@ struct RootView: View {
 
     var body: some View {
         @Bindable var model = model
-        DrawerSlideContainer(isOpen: $model.drawerOpen, drawer: DrawerView(), main: main)
-        .sheet(item: $model.editing, onDismiss: { model.presentPendingAgentSetup() }) { profile in
-            GatewayEditor(profile: profile)
+        GeometryReader { geo in
+            let split = geo.size.width >= Self.splitMinWidth
+            Group {
+                if split {
+                    HStack(spacing: 0) {
+                        DrawerView()
+                            .padding(.top, 8)
+                            .frame(width: Self.sidebarWidth)
+                            .background(Theme.card.opacity(0.35).ignoresSafeArea())
+                        Theme.hairline.frame(width: 1).ignoresSafeArea()
+                        main
+                            .frame(maxWidth: .infinity)
+                            .background(Theme.background.ignoresSafeArea())
+                    }
+                    .background(Theme.background.ignoresSafeArea())
+                } else {
+                    DrawerSlideContainer(isOpen: $model.drawerOpen, drawer: DrawerView(), main: main)
+                }
+            }
+            .onAppear { model.splitLayout = split; model.windowSize = geo.size }
+            .onChange(of: geo.size) { _, s in model.windowSize = s }
+            .onChange(of: split) { _, new in
+                model.splitLayout = new
+                if new { model.drawerOpen = false }
+            }
         }
-        .sheet(item: $model.agentSetup) { target in
-            AgentSetupView(gatewayID: target.gatewayID)
+        // The docked sidebar is always visible, so "open the drawer" only switches its tab.
+        .onChange(of: model.drawerOpen) { _, open in
+            if open && model.splitLayout { model.drawerOpen = false }
         }
-        .sheet(item: $model.editingCharacter) { c in
-            ContactEditor(character: c)
+        .appSheet(item: $model.editing, onDismiss: { model.presentPendingAgentSetup() }) { profile in
+            GatewayEditor(profile: profile).environment(model)
+        }
+        .appSheet(item: $model.agentSetup) { target in
+            AgentSetupView(gatewayID: target.gatewayID).environment(model)
+        }
+        .appSheet(item: $model.editingCharacter) { c in
+            ContactEditor(character: c).environment(model)
         }
         .fullScreenCover(isPresented: $model.showingContact) {
-            if let id = model.characters.activeID { ProfileView(characterID: id) }
+            if let id = model.characters.activeID { ProfileView(characterID: id).environment(model).kitChrome() }
         }
-        .sheet(isPresented: $model.showingSettings, onDismiss: {
+        .appSheet(isPresented: $model.showingSettings, fullWidth: true, onDismiss: {
             if let t = model.pendingConnectors { model.pendingConnectors = nil; model.connectors = t }
         }) {
-            SettingsView()
+            SettingsView().environment(model)
         }
-        .sheet(item: $model.connectors) { target in
-            ConnectorsView(target: target)
+        .appSheet(item: $model.connectors) { target in
+            ConnectorsView(target: target).environment(model)
         }
+        .background(InAppBannerInstaller(model: model))
         .overlay {
             if showingSplash {
                 SplashView()
@@ -58,9 +88,12 @@ struct RootView: View {
                 dismissSplash()
             }
         }
-        .tint(Theme.accent)
+        .kitChrome()
         .animation(.easeInOut(duration: 0.25), value: AppSettings.shared.themeID)
     }
+
+    private static let splitMinWidth: CGFloat = 720
+    private static let sidebarWidth: CGFloat = 320
 
     private var splashReady: Bool {
         guard let chat = model.activeChat else { return true }
@@ -164,53 +197,33 @@ private struct DrawerSlideContainer<Drawer: View, Main: View>: View {
                     }
                     .offset(x: offset)
             }
+            #if targetEnvironment(macCatalyst)
+            // A DragGesture here swallows clicks on the glass buttons in the chat header on Mac,
+            // so the Mac app slides the drawer with a two-finger trackpad swipe instead.
+            .trackpadSwipe(
+                onChanged: { dragChanged(dx: $0.translation, dy: 0) },
+                onEnded: { value in
+                    if let value {
+                        dragEnded(predictedDX: value.predictedEndTranslation, base: base, width: width)
+                    } else {
+                        dragCancelled()
+                    }
+                }
+            )
+            #else
             .gesture(
                 DragGesture(minimumDistance: 12, coordinateSpace: .local)
                     .updating($isDragging) { _, state, _ in
                         state = true
                     }
                     .onChanged { value in
-                        let dx = value.translation.width
-                        let dy = value.translation.height
-                        if dragAxis == nil {
-                            guard abs(dx) > 6 || abs(dy) > 6 else { return }
-                            if abs(dx) > abs(dy) * 1.15 {
-                                // Ignore pulling further left when closed or further right when open.
-                                if (!isOpen && dx < 0) || (isOpen && dx > 0) {
-                                    dragAxis = .vertical
-                                    return
-                                }
-                                dragAxis = .horizontal
-                                dragStartX = dx
-                                if !isOpen {
-                                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                                }
-                            } else {
-                                dragAxis = .vertical
-                            }
-                        }
-                        guard dragAxis == .horizontal else { return }
-                        dragX = dx - dragStartX
+                        dragChanged(dx: value.translation.width, dy: value.translation.height)
                     }
                     .onEnded { value in
-                        let wasHorizontal = dragAxis == .horizontal
-                        let startOffset = dragStartX
-                        dragAxis = nil
-                        dragStartX = 0
-                        guard wasHorizontal else {
-                            if dragX != 0 {
-                                withAnimation(Self.spring) { dragX = 0 }
-                            }
-                            return
-                        }
-                        let projected = base + (value.predictedEndTranslation.width - startOffset)
-                        let shouldOpen = projected > width / 2
-                        withAnimation(Self.spring) {
-                            isOpen = shouldOpen
-                            dragX = 0
-                        }
+                        dragEnded(predictedDX: value.predictedEndTranslation.width, base: base, width: width)
                     }
             )
+            #endif
             .task(id: isOpen) {
                 settled = false
                 guard isOpen else { return }
@@ -221,13 +234,60 @@ private struct DrawerSlideContainer<Drawer: View, Main: View>: View {
                 guard !dragging else { return }
                 // Handles system-cancelled gestures where onEnded never fires, without racing onEnded.
                 Task { @MainActor in
-                    guard !isDragging, dragAxis != nil || dragX != 0 else { return }
-                    dragAxis = nil
-                    dragStartX = 0
-                    withAnimation(Self.spring) { dragX = 0 }
+                    guard !isDragging else { return }
+                    dragCancelled()
                 }
             }
         }
+    }
+
+    private func dragChanged(dx: CGFloat, dy: CGFloat) {
+        if dragAxis == nil {
+            guard abs(dx) > 6 || abs(dy) > 6 else { return }
+            if abs(dx) > abs(dy) * 1.15 {
+                // Ignore pulling further left when closed or further right when open.
+                if (!isOpen && dx < 0) || (isOpen && dx > 0) {
+                    dragAxis = .vertical
+                    return
+                }
+                dragAxis = .horizontal
+                dragStartX = dx
+                if !isOpen {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                }
+            } else {
+                dragAxis = .vertical
+            }
+        }
+        guard dragAxis == .horizontal else { return }
+        dragX = dx - dragStartX
+    }
+
+    private func dragEnded(predictedDX: CGFloat, base: CGFloat, width: CGFloat) {
+        let wasHorizontal = dragAxis == .horizontal
+        let startOffset = dragStartX
+        dragAxis = nil
+        dragStartX = 0
+        guard wasHorizontal else {
+            if dragX != 0 {
+                withAnimation(Self.spring) { dragX = 0 }
+            }
+            return
+        }
+        let projected = base + (predictedDX - startOffset)
+        let shouldOpen = projected > width / 2
+        withAnimation(Self.spring) {
+            isOpen = shouldOpen
+            dragX = 0
+        }
+    }
+
+    /// Handles system-cancelled gestures where onEnded never fires.
+    private func dragCancelled() {
+        guard dragAxis != nil || dragX != 0 else { return }
+        dragAxis = nil
+        dragStartX = 0
+        withAnimation(Self.spring) { dragX = 0 }
     }
 }
 

@@ -4,16 +4,17 @@ import SwiftUI
 enum Theme {
     // Read through `AppSettings`, so views redraw when the theme changes.
     private static var p: ThemePalette { AppSettings.shared.palette }
-    static var accent: Color { Color(hex: p.accent) }
-    static var mist: Color { Color(hex: p.accent) }
-    static var accentText: Color { Color(hex: p.accentText) }
-    static var background: Color { Color(hex: p.background) }
-    static var bubble: Color { Color(hex: p.bubble) }
-    static var card: Color { Color(hex: p.card) }
-    static var hairline: Color { Color(hex: p.hairline) }
-    static var text: Color { Color(hex: p.text) }
-    static var secondaryText: Color { Color(hex: p.secondaryText) }
-    static var danger: Color { Color(hex: p.danger) }
+    private static var c: ThemePalette.Colors { p.colors }
+    static var accent: Color { c.accent }
+    static var mist: Color { c.accent }
+    static var accentText: Color { c.accentText }
+    static var background: Color { c.background }
+    static var bubble: Color { c.bubble }
+    static var card: Color { c.card }
+    static var hairline: Color { c.hairline }
+    static var text: Color { c.text }
+    static var secondaryText: Color { c.secondaryText }
+    static var danger: Color { c.danger }
     /// Body size for chat bubbles, from the Text size setting.
     static var chatFontSize: CGFloat { AppSettings.shared.textSize.points }
 

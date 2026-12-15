@@ -86,7 +86,10 @@ enum MarkdownCache {
         if t.count != text.count && text.count - t.count >= 4 { return false }
         guard let first = t.first else { return false }
         if "#>|-*+=_~`".contains(first) { return false }
-        if t.firstMatch(of: #/^\d+[.)](\s|$)/#) != nil { return false }
+        // An ordered-list marker (`^\d+[.)](\s|$)`).
+        let afterDigits = t.drop { $0.isASCII && $0.isNumber }
+        if afterDigits.startIndex != t.startIndex, let c = afterDigits.first, c == "." || c == ")",
+           afterDigits.dropFirst().first?.isWhitespace ?? true { return false }
         return true
     }
 }

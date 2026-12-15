@@ -12,46 +12,42 @@ struct NotificationSettingsSection: View {
 
     var body: some View {
         @Bindable var notifications = notifications
-        Section {
+        KitSection("Notifications", footer: "Replies show as a banner inside Mist while it's open, and as an iOS notification with your character's picture when it isn't. Staying connected keeps Mist running in the background so those arrive instantly; it uses a little more battery.") {
             switch notifications.authorizationStatus {
             case .denied:
-                Button {
+                KitRow("Allow in Settings", icon: "bell.slash", chevron: true) {
                     if let url = URL(string: UIApplication.openSettingsURLString) {
                         openURL(url)
                     }
-                } label: {
-                    Label("Allow in iOS Settings", systemImage: "bell.slash")
                 }
             case .notDetermined:
-                Button {
+                KitRow("Enable notifications", icon: "bell.badge") {
                     Task {
                         let granted = await notifications.requestAuthorization()
                         if granted { notifications.isEnabled = true }
                     }
-                } label: {
-                    Label("Enable notifications", systemImage: "bell.badge")
                 }
             default:
-                Toggle("Notifications", isOn: $notifications.isEnabled)
+                KitToggleRow("Notifications", icon: "bell", isOn: $notifications.isEnabled)
                 if notifications.isEnabled {
-                    Button {
+                    KitToggleRow("Stay connected in background", icon: "bolt.horizontal",
+                                 isOn: $notifications.stayConnected)
+                    KitRow("Preview in-app banner", icon: "rectangle.topthird.inset.filled") {
+                        notifications.sendTestBanner()
+                    }
+                    KitRow("Test notification", icon: "paperplane",
+                           subtitle: sendingTest ? "Leave Mist or lock your phone…" : "Arrives in 5 seconds") {
                         guard !sendingTest else { return }
                         sendingTest = true
                         Task {
-                            _ = await notifications.sendTestNotification(delay: 0.25)
-                            try? await Task.sleep(for: .milliseconds(600))
+                            _ = await notifications.sendTestNotification(delay: 5)
+                            try? await Task.sleep(for: .seconds(5))
                             sendingTest = false
                         }
-                    } label: {
-                        Label("Send test notification", systemImage: "paperplane")
                     }
                     .disabled(sendingTest)
                 }
             }
-        } header: {
-            Text("Notifications")
-        } footer: {
-            Text("Show native banners with your character's profile picture when they reply.")
         }
         .task { await notifications.refreshAuthorizationStatus() }
     }

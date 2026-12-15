@@ -17,6 +17,10 @@ final class AppModel {
     enum DrawerTab: String, CaseIterable { case chats = "Chats", activity = "Activity" }
 
     var drawerOpen = false
+    /// Wide windows (Mac, iPad) keep the chat list docked beside the chat instead of in a drawer.
+    var splitLayout = false
+    /// Current window size, so Mac sheets can size themselves to fit inside it.
+    var windowSize: CGSize = .zero
     var drawerTab: DrawerTab = .chats
     /// Last main-chat line per character, cached so the Chats list shows it while disconnected.
     private(set) var previews: [UUID: ChatPreview] = [:]

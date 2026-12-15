@@ -37,6 +37,21 @@ struct ThemePalette: Identifiable, Equatable {
     ]
 
     static func named(_ id: String) -> ThemePalette { all.first { $0.id == id } ?? all[0] }
+
+    /// SwiftUI colours for this palette, built once.
+    struct Colors {
+        let accent, accentText, background, bubble, card, hairline, text, secondaryText, danger: Color
+    }
+
+    var colors: Colors { Self.colorCache[id] ?? Self.makeColors(self) }
+
+    private static let colorCache: [String: Colors] = Dictionary(uniqueKeysWithValues: all.map { ($0.id, makeColors($0)) })
+
+    private static func makeColors(_ p: ThemePalette) -> Colors {
+        Colors(accent: Color(hex: p.accent), accentText: Color(hex: p.accentText), background: Color(hex: p.background),
+               bubble: Color(hex: p.bubble), card: Color(hex: p.card), hairline: Color(hex: p.hairline),
+               text: Color(hex: p.text), secondaryText: Color(hex: p.secondaryText), danger: Color(hex: p.danger))
+    }
 }
 
 /// App-wide preferences, stored in UserDefaults.
@@ -87,7 +102,12 @@ final class AppSettings {
         }
     }
 
-    var themeID: String { didSet { defaults.set(themeID, forKey: Keys.theme) } }
+    var themeID: String {
+        didSet {
+            defaults.set(themeID, forKey: Keys.theme)
+            palette = ThemePalette.named(themeID)
+        }
+    }
     var textSize: TextSize { didSet { defaults.set(textSize.rawValue, forKey: Keys.textSize) } }
     var replyPacing: ReplyPacing { didSet { defaults.set(replyPacing.rawValue, forKey: Keys.pacing) } }
     /// Your bubbles, the send button and components use each character's own colour (otherwise the theme accent).
@@ -95,7 +115,8 @@ final class AppSettings {
     var haptics: Bool { didSet { defaults.set(haptics, forKey: Keys.haptics) } }
     var animateAvatars: Bool { didSet { defaults.set(animateAvatars, forKey: Keys.animateAvatars) } }
 
-    var palette: ThemePalette { ThemePalette.named(themeID) }
+    /// Stored rather than looked up: every `Theme` colour reads it, many times per frame.
+    private(set) var palette: ThemePalette
 
     @ObservationIgnored private let defaults = UserDefaults.standard
 
@@ -110,7 +131,9 @@ final class AppSettings {
 
     private init() {
         let d = UserDefaults.standard
-        themeID = d.string(forKey: Keys.theme) ?? ThemePalette.all[0].id
+        let theme = d.string(forKey: Keys.theme) ?? ThemePalette.all[0].id
+        themeID = theme
+        palette = ThemePalette.named(theme)
         textSize = d.string(forKey: Keys.textSize).flatMap(TextSize.init) ?? .standard
         replyPacing = d.string(forKey: Keys.pacing).flatMap(ReplyPacing.init) ?? .natural
         useCharacterColors = d.object(forKey: Keys.characterColors) as? Bool ?? true

@@ -38,6 +38,17 @@ struct GatewayProfile: Codable, Identifiable, Hashable {
         }
         return URL(string: s)
     }
+
+    /// Matching HTTP(S) base URL for authenticated gateway media endpoints (e.g. `/api/chat/media/...`).
+    var httpBaseURL: URL? {
+        guard let ws = websocketURL, var comps = URLComponents(url: ws, resolvingAgainstBaseURL: false) else { return nil }
+        if comps.scheme == "wss" { comps.scheme = "https" }
+        else if comps.scheme == "ws" { comps.scheme = "http" }
+        comps.path = ""
+        comps.query = nil
+        comps.fragment = nil
+        return comps.url
+    }
 }
 
 @MainActor

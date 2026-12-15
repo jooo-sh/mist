@@ -11,12 +11,12 @@ struct ConnectorsTarget: Identifiable {
 /// plugins by category, ClawHub skills, and what's already connected.
 struct ConnectorsView: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
     @State var target: ConnectorsTarget
 
     @State private var connection: GatewayConnection?
     @State private var store: ConnectorStore?
     @State private var path = NavigationPath()
+    @State private var choosingGateway = false
 
     private var profile: GatewayProfile? { model.store.profiles.first { $0.id == target.gatewayID } }
 
@@ -29,38 +29,32 @@ struct ConnectorsView: View {
                     connecting
                 }
             }
-            .navigationTitle("Connectors")
-            .navigationBarTitleDisplayMode(.large)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-                if model.store.profiles.count > 1 {
-                    ToolbarItem(placement: .topBarLeading) { gatewayMenu }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                KitHeader(title: "Connectors", leading: .close) {
+                    if model.store.profiles.count > 1 {
+                        GlassIconButton(systemName: "server.rack") { choosingGateway = true }
+                    }
                 }
             }
+            .background(Theme.background.ignoresSafeArea())
+            .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: ConnectorRoute.self) { route in
                 if let store { route.destination(store: store, path: $path) }
             }
         }
-        .sheet(isPresented: Binding(get: { store?.showAdminPrompt ?? false }, set: { store?.showAdminPrompt = $0 })) {
+        .optionsSheet(isPresented: $choosingGateway, title: "Gateway") {
+            ForEach(model.store.profiles) { p in
+                KitAction(p.name, systemImage: p.id == target.gatewayID ? "checkmark" : nil) {
+                    target = ConnectorsTarget(gatewayID: p.id, agentId: model.characters.characters.first { $0.gatewayID == p.id }?.agentId)
+                }
+            }
+        }
+        .appSheet(isPresented: Binding(get: { store?.showAdminPrompt ?? false }, set: { store?.showAdminPrompt = $0 })) {
             if let connection { AdminAccessSheet(connection: connection, gatewayName: profile?.name ?? "the gateway") }
         }
         .task(id: target.gatewayID) { attach() }
         .task(id: connection?.state == .connected) {
             if connection?.state == .connected { await store?.load() }
-        }
-    }
-
-    private var gatewayMenu: some View {
-        Menu {
-            ForEach(model.store.profiles) { p in
-                Button {
-                    target = ConnectorsTarget(gatewayID: p.id, agentId: model.characters.characters.first { $0.gatewayID == p.id }?.agentId)
-                } label: {
-                    if p.id == target.gatewayID { Label(p.name, systemImage: "checkmark") } else { Text(p.name) }
-                }
-            }
-        } label: {
-            Image(systemName: "server.rack")
         }
     }
 
@@ -75,20 +69,138 @@ struct ConnectorsView: View {
         VStack(spacing: 14) {
             switch connection?.state ?? .idle {
             case .failed(let message):
-                ContentUnavailableView {
-                    Label("Can't reach \(profile?.name ?? "the gateway")", systemImage: "bolt.horizontal.circle")
-                } description: { Text(message) } actions: {
-                    Button("Try again") { connection?.reconnectNow() }.buttonStyle(.glass)
+                EmptyState(icon: "bolt.horizontal.circle", title: "Can't reach \(profile?.name ?? "the gateway")", detail: message) {
+                    KitPillButton("Try again") { connection?.reconnectNow() }
                 }
             case .pairing:
-                ContentUnavailableView("Device not approved", systemImage: "lock",
-                                       description: Text("Approve this device on \(profile?.name ?? "the gateway") first."))
+                EmptyState(icon: "lock", title: "Device not approved",
+                           detail: "Approve this device on \(profile?.name ?? "the gateway") first.")
             default:
-                ProgressView()
+                ProgressView().tint(Theme.secondaryText)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.background)
+    }
+}
+
+/// Centered icon, title, detail and an optional action, for empty and error states.
+private struct EmptyState<Actions: View>: View {
+    let icon: String
+    let title: String
+    var detail: String?
+    @ViewBuilder var actions: () -> Actions
+
+    init(icon: String, title: String, detail: String? = nil, @ViewBuilder actions: @escaping () -> Actions) {
+        self.icon = icon
+        self.title = title
+        self.detail = detail
+        self.actions = actions
+    }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 40, weight: .regular))
+                .foregroundStyle(Theme.secondaryText)
+                .padding(.bottom, 4)
+            Text(title).font(.title3.bold()).foregroundStyle(Theme.text)
+            if let detail {
+                Text(detail).font(.subheadline).foregroundStyle(Theme.secondaryText)
+            }
+            actions().padding(.top, 8)
+        }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 32)
+    }
+}
+
+extension EmptyState where Actions == EmptyView {
+    init(icon: String, title: String, detail: String? = nil) {
+        self.init(icon: icon, title: title, detail: detail, actions: { EmptyView() })
+    }
+}
+
+// MARK: - Shared pieces
+
+/// Glass search capsule, like the drawer's.
+private struct SearchField: View {
+    let prompt: String
+    @Binding var text: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").foregroundStyle(Theme.secondaryText)
+            TextField("", text: $text, prompt: Text(prompt).foregroundStyle(Theme.secondaryText.opacity(0.8)))
+                .textFieldStyle(.plain)
+                .foregroundStyle(Theme.text)
+                .textInputAutocapitalization(.never)
+                .submitLabel(.search)
+            if !text.isEmpty {
+                Button { text = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.secondaryText)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 44)
+        .glassEffect(.regular, in: .capsule)
+    }
+}
+
+/// KitPrimaryButton with a spinner while busy.
+struct ConnectorPrimaryButton: View {
+    let title: String
+    var busy = false
+    let action: () -> Void
+
+    init(_ title: String, busy: Bool = false, action: @escaping () -> Void) {
+        self.title = title
+        self.busy = busy
+        self.action = action
+    }
+
+    var body: some View {
+        KitPrimaryButton(title, action: action)
+            .overlay(alignment: .leading) {
+                if busy { ProgressView().tint(Theme.accentText).padding(.leading, 20).allowsHitTesting(false) }
+            }
+    }
+}
+
+/// A card whose first row expands to show more rows, in place of DisclosureGroup.
+struct DisclosureCard<Content: View>: View {
+    let title: String
+    @ViewBuilder var content: () -> Content
+    @State private var expanded = false
+
+    init(_ title: String, @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.content = content
+    }
+
+    var body: some View {
+        KitCard {
+            KitRow(title, action: { withAnimation(.snappy) { expanded.toggle() } }) {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .rotationEffect(.degrees(expanded ? 90 : 0))
+            }
+            if expanded { content() }
+        }
+    }
+}
+
+/// Error text under a card.
+struct ConnectorErrorText: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text).font(.footnote).foregroundStyle(Theme.danger)
+            .padding(.horizontal, 6)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -216,29 +328,31 @@ private struct ConnectorsHome: View {
     }
 
     var body: some View {
-        List {
-            Section {
-                Picker("", selection: $tab) {
-                    ForEach(Tab.allCases, id: \.self) { t in
-                        Text(t == .connected && setupCount > 0 ? "\(t.rawValue) · \(setupCount)" : t.rawValue)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                VStack(spacing: 12) {
+                    SearchField(prompt: "Search connectors", text: $query)
+                    KitSegmented(options: Tab.allCases, selection: $tab) { t in
+                        t == .connected && setupCount > 0 ? "\(t.rawValue) · \(setupCount)" : t.rawValue
                     }
                 }
-                .pickerStyle(.segmented)
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets())
+                if !query.isEmpty {
+                    searchResults
+                } else if tab == .available {
+                    available
+                } else {
+                    connected
+                }
             }
-            if !query.isEmpty {
-                searchResults
-            } else if tab == .available {
-                available
-            } else {
-                connected
-            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 32)
+            .frame(maxWidth: 640)
+            .frame(maxWidth: .infinity)
         }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
+        .scrollIndicators(.hidden)
+        .scrollDismissesKeyboard(.interactively)
         .background(Theme.background)
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search connectors")
         .refreshable { await store.load(); await store.loadShelves() }
         .task(id: query) { await search() }
         .task { if skills.isEmpty { skills = (try? await store.skillPage(cursor: nil).items) ?? [] } }
@@ -249,68 +363,61 @@ private struct ConnectorsHome: View {
     // MARK: Available
 
     @ViewBuilder private var available: some View {
-        Section {
+        Shelf(title: "Featured") {
             ForEach(featured) { t in
                 Button { path.append(store.route(for: .template(t))) } label: {
                     HStack(spacing: 14) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(t.name).font(.system(size: 16, weight: .semibold))
+                            Text(t.name).font(.system(size: 16, weight: .semibold)).foregroundStyle(Theme.text)
                             Text(t.tagline).font(.system(size: 13)).foregroundStyle(Theme.secondaryText).lineLimit(2)
                         }
                         Spacer(minLength: 12)
                         ListingIcon(source: .template(t), size: 60)
                     }
-                    .padding(.vertical, 6)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .listRowBackground(Theme.card)
+                .buttonStyle(KitRowButtonStyle())
             }
-        } header: {
-            ShelfHeader(title: "Featured")
         }
 
         if store.shelves.isEmpty {
             // Registry unavailable or still loading: the curated set still works.
-            Section {
+            Shelf(title: "Popular") {
                 ForEach(ConnectorTemplate.featured) { t in row(.template(t)) }
-                if store.shelvesError == nil { ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear) }
-            } header: {
-                ShelfHeader(title: "Popular")
+                if store.shelvesError == nil { ProgressView().tint(Theme.secondaryText).frame(maxWidth: .infinity).padding(.vertical, 14) }
             }
         }
 
         ForEach(store.shelves) { shelf in
             let listings = curated(for: shelf.slug).map(Listing.template) + shelf.items.map(Listing.item)
-            Section {
-                ForEach(listings.prefix(5)) { row($0) }
-            } header: {
-                ShelfHeader(title: shelf.label) { path.append(ConnectorRoute.category(slug: shelf.slug, label: shelf.label)) }
+            if !listings.isEmpty {
+                Shelf(title: shelf.label, seeAll: { path.append(ConnectorRoute.category(slug: shelf.slug, label: shelf.label)) }) {
+                    ForEach(listings.prefix(5)) { row($0) }
+                }
             }
         }
 
         if !skills.isEmpty {
-            Section {
+            Shelf(title: "Skills", seeAll: { path.append(ConnectorRoute.skills) }) {
                 ForEach(skills.prefix(5)) { row(.item($0)) }
-            } header: {
-                ShelfHeader(title: "Skills") { path.append(ConnectorRoute.skills) }
             }
         }
 
-        Section {
+        Shelf(title: "Something else") {
             Button { path.append(ConnectorRoute.custom) } label: {
                 HStack(spacing: 12) {
                     ListingIcon(source: .symbol("point.3.connected.trianglepath.dotted", Theme.accent), size: 32)
-                    Text("Custom MCP server")
+                    Text("Custom MCP server").foregroundStyle(Theme.text)
                     Spacer()
-                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Theme.secondaryText)
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Theme.secondaryText)
                 }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .listRowBackground(Theme.card)
-        } header: {
-            ShelfHeader(title: "Something else")
+            .buttonStyle(KitRowButtonStyle())
         }
     }
 
@@ -328,7 +435,7 @@ private struct ConnectorsHome: View {
         let signIns = store.servers.filter(\.needsSignIn)
         let keyed = store.skillsNeedingKeys
         if !signIns.isEmpty || !keyed.isEmpty {
-            Section {
+            Shelf(title: "Needs setup") {
                 ForEach(signIns) { s in
                     ManageRow(icon: serverIcon(s.name), name: s.name, detail: "Sign in") { path.append(ConnectorRoute.server(s.name)) }
                 }
@@ -337,13 +444,13 @@ private struct ConnectorsHome: View {
                         path.append(ConnectorRoute.skill(s.key))
                     }
                 }
-            } header: {
-                ShelfHeader(title: "Needs setup")
             }
         }
 
         let any = !store.servers.isEmpty || !store.plugins.isEmpty || !store.addedSkills.isEmpty
-        Section {
+        // Skip the card while nothing has loaded, so an empty card doesn't flash.
+        if any || store.loadedOnce {
+        Shelf(title: !signIns.isEmpty || !keyed.isEmpty ? "Connected" : nil) {
             ForEach(store.servers.filter { !$0.needsSignIn }) { s in
                 ManageRow(icon: serverIcon(s.name), name: s.name, detail: s.enabled ? nil : "Off") { path.append(ConnectorRoute.server(s.name)) }
             }
@@ -360,10 +467,11 @@ private struct ConnectorsHome: View {
                 }
             }
             if !any && store.loadedOnce {
-                Text("Nothing connected yet").foregroundStyle(Theme.secondaryText).listRowBackground(Theme.card)
+                Text("Nothing connected yet").foregroundStyle(Theme.secondaryText)
+                    .padding(.horizontal, 14).padding(.vertical, 14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-        } header: {
-            if !signIns.isEmpty || !keyed.isEmpty { ShelfHeader(title: "Connected") }
+        }
         }
     }
 
@@ -374,14 +482,14 @@ private struct ConnectorsHome: View {
     // MARK: Search
 
     @ViewBuilder private var searchResults: some View {
-        Section {
+        Shelf(title: "Results") {
             ForEach(results) { row($0) }
-            if searching && results.isEmpty { ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear) }
+            if searching && results.isEmpty { ProgressView().tint(Theme.secondaryText).frame(maxWidth: .infinity).padding(.vertical, 14) }
             if !searching && results.isEmpty {
-                Text("No results for “\(query)”").foregroundStyle(Theme.secondaryText).listRowBackground(Theme.card)
+                Text("No results for “\(query)”").foregroundStyle(Theme.secondaryText)
+                    .padding(.horizontal, 14).padding(.vertical, 14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-        } header: {
-            ShelfHeader(title: "Results")
         }
     }
 
@@ -402,13 +510,33 @@ private struct ConnectorsHome: View {
     }
 }
 
+/// A shelf: its header (with an optional See all) above a card of rows.
+private struct Shelf<Content: View>: View {
+    var title: String?
+    var seeAll: (() -> Void)?
+    @ViewBuilder var content: () -> Content
+
+    init(title: String?, seeAll: (() -> Void)? = nil, @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.seeAll = seeAll
+        self.content = content
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let title { ShelfHeader(title: title, seeAll: seeAll) }
+            KitCard(content: content)
+        }
+    }
+}
+
 private struct ShelfHeader: View {
     let title: String
     var seeAll: (() -> Void)?
 
     var body: some View {
         HStack {
-            Text(title).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+            Text(title).font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.text)
             Spacer()
             if let seeAll {
                 Button(action: seeAll) {
@@ -422,8 +550,7 @@ private struct ShelfHeader: View {
                 .buttonStyle(.plain)
             }
         }
-        .textCase(nil)
-        .padding(.horizontal, -4)
+        .padding(.horizontal, 6)
     }
 }
 
@@ -436,16 +563,17 @@ struct ListingRow: View {
         Button(action: action) {
             HStack(spacing: 12) {
                 ListingIcon(source: listing.icon, size: 32)
-                Text(listing.name).lineLimit(1)
+                Text(listing.name).lineLimit(1).foregroundStyle(Theme.text)
                 Spacer(minLength: 8)
                 Text(installed ? "View" : "Connect")
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(Theme.accent)
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .listRowBackground(Theme.card)
+        .buttonStyle(KitRowButtonStyle())
     }
 }
 
@@ -459,17 +587,18 @@ private struct ManageRow: View {
         Button(action: action) {
             HStack(spacing: 12) {
                 ListingIcon(source: icon, size: 32)
-                Text(name).lineLimit(1)
+                Text(name).lineLimit(1).foregroundStyle(Theme.text)
                 Spacer(minLength: 8)
                 if let detail {
                     Text(detail).font(.subheadline).foregroundStyle(detail == "Off" ? Theme.secondaryText : Theme.accent)
                 }
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Theme.secondaryText)
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Theme.secondaryText)
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .listRowBackground(Theme.card)
+        .buttonStyle(KitRowButtonStyle())
     }
 }
 
@@ -575,25 +704,30 @@ private struct RemoteIcon<Placeholder: View>: View {
 private struct AdminAccessSheet: View {
     let connection: GatewayConnection
     let gatewayName: String
-    @Environment(\.dismiss) private var dismiss
+    private var dismiss = SheetDismiss()
     @State private var requestId: String?
     @State private var working = false
     @State private var error: String?
 
+    init(connection: GatewayConnection, gatewayName: String) {
+        self.connection = connection
+        self.gatewayName = gatewayName
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Image(systemName: "lock.shield.fill").font(.system(size: 34)).foregroundStyle(Theme.accent)
-            Text("Allow installs from Mist").font(.title2.bold())
+            Text("Allow installs from Mist").font(.title2.bold()).foregroundStyle(Theme.text)
             Text("Connecting things changes \(gatewayName), so Mist needs admin access. You approve it once on the gateway host.")
                 .foregroundStyle(Theme.secondaryText)
 
             if let requestId {
                 CommandBox(text: "openclaw devices approve \(requestId)")
                 HStack {
-                    if working { ProgressView().controlSize(.small) }
+                    if working { ProgressView().controlSize(.small).tint(Theme.secondaryText) }
                     Text(working ? "Waiting for approval" : "Approved already?").foregroundStyle(Theme.secondaryText)
                     Spacer()
-                    Button("Check again") { connection.retryWithAdmin() }
+                    KitPillButton("Check again") { connection.retryWithAdmin() }
                 }
                 .font(.subheadline)
             }
@@ -603,20 +737,15 @@ private struct AdminAccessSheet: View {
             if let error { Text(error).font(.subheadline).foregroundStyle(Theme.danger) }
             Spacer(minLength: 0)
             if requestId == nil {
-                Button {
+                ConnectorPrimaryButton("Request access", busy: working) {
                     Task { await request() }
-                } label: {
-                    HStack {
-                        if working { ProgressView().controlSize(.small) }
-                        Text("Request access").font(.headline)
-                    }
-                    .frame(maxWidth: .infinity).padding(.vertical, 6)
                 }
-                .buttonStyle(.glassProminent)
                 .disabled(working)
             }
         }
         .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Theme.background.ignoresSafeArea())
         .presentationDetents([.medium])
         .presentationBackground(Theme.background)
         .onChange(of: connection.isAdmin) { _, granted in if granted { dismiss() } }
@@ -641,7 +770,7 @@ struct CommandBox: View {
     let text: String
     var body: some View {
         HStack {
-            Text(text).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
+            Text(text).font(.system(.footnote, design: .monospaced)).foregroundStyle(Theme.text).textSelection(.enabled)
             Spacer(minLength: 8)
             CopyButton(text: text)
         }
@@ -669,6 +798,8 @@ struct FieldRow: View {
                 }
             }
             .font(.system(.body, design: field.kind == .text ? .default : .monospaced))
+            .textFieldStyle(.plain)
+            .foregroundStyle(Theme.text)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .keyboardType(field.kind == .url ? .URL : .default)
@@ -700,7 +831,7 @@ struct ConnectorFieldInput: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(field.label).font(.subheadline.weight(.semibold))
+            Text(field.label).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
             FieldRow(field: field, value: $value, savedSecret: savedSecret)
                 .padding(.horizontal, 12).padding(.vertical, 10)
                 .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -759,36 +890,38 @@ struct ActionState {
 extension View {
     /// Confirmation for installs the gateway wants reviewed, then retries with the acknowledgment.
     func reviewAlert(_ state: Binding<ActionState>, store: ConnectorStore, then: @escaping () async -> Void) -> some View {
-        alert(state.wrappedValue.review?.title ?? "", isPresented: Binding(
+        // Captured now: the sheet clears `review` as it closes, before Allow's action runs.
+        let review = state.wrappedValue.review
+        return optionsSheet(isPresented: Binding(
             get: { state.wrappedValue.review != nil }, set: { if !$0 { state.wrappedValue.review = nil } }
-        ), presenting: state.wrappedValue.review) { review in
-            Button("Cancel", role: .cancel) {}
-            Button("Allow") {
+        ), title: review?.title, message: review?.message) {
+            KitAction("Allow") {
+                guard let review else { return }
                 Task {
                     state.wrappedValue.busy = true
                     do { try await review.retry(); await then() } catch { state.wrappedValue.error = error.localizedDescription }
                     state.wrappedValue.busy = false
                 }
             }
-        } message: { review in
-            Text(review.message)
         }
     }
 
     /// The big Connect button pinned under a detail page.
     func connectBar(_ title: String, busy: Bool, disabled: Bool = false, action: @escaping () -> Void) -> some View {
-        safeAreaInset(edge: .bottom) {
-            Button(action: action) {
-                HStack {
-                    if busy { ProgressView().controlSize(.small) }
-                    Text(title).font(.headline)
+        safeAreaInset(edge: .bottom, spacing: 0) {
+            ConnectorPrimaryButton(title, busy: busy, action: action)
+                .disabled(busy || disabled)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 8)
+                .frame(maxWidth: 640)
+                .frame(maxWidth: .infinity)
+                .background {
+                    LinearGradient(colors: [Theme.background.opacity(0), Theme.background.opacity(0.9), Theme.background],
+                                   startPoint: .top, endPoint: .bottom)
+                        .ignoresSafeArea(edges: .bottom)
+                        .allowsHitTesting(false)
                 }
-                .frame(maxWidth: .infinity).padding(.vertical, 8)
-            }
-            .buttonStyle(.glassProminent)
-            .disabled(busy || disabled)
-            .padding(.horizontal, 16)
-            .padding(.bottom, 8)
         }
     }
 }
@@ -804,14 +937,13 @@ private struct DetailHeader: View {
             ListingIcon(source: icon, size: 72)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 5) {
-                    Text(name).font(.title2.bold()).lineLimit(2)
+                    Text(name).font(.title2.bold()).foregroundStyle(Theme.text).lineLimit(2)
                     if official { Image(systemName: "checkmark.seal.fill").foregroundStyle(Theme.accent) }
                 }
                 Text(subtitle).font(.subheadline).foregroundStyle(Theme.secondaryText).lineLimit(1)
             }
         }
-        .listRowBackground(Color.clear)
-        .listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4))
+        .padding(.horizontal, 4)
     }
 }
 
@@ -829,78 +961,79 @@ private struct TemplateSetupView: View {
     @State private var signIn: SignInTarget?
 
     var body: some View {
-        List {
-            Section {
+        KitPage(title: "", leading: .back) {
+            VStack(alignment: .leading, spacing: 10) {
                 DetailHeader(icon: .template(template), name: template.name,
                              subtitle: [template.kindLabel, template.host].compactMap { $0 }.joined(separator: " · "))
-            } footer: {
-                Text(template.tagline).font(.subheadline).foregroundStyle(Theme.secondaryText).padding(.top, 6)
+                Text(template.tagline).font(.subheadline).foregroundStyle(Theme.secondaryText)
+                    .padding(.horizontal, 4)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             if case .plugin = template.install {
                 if !template.setupHelp.isEmpty {
-                    Section {
+                    KitSection("You'll need an API key", footer: "You'll paste it on the next screen, after the plugin installs.") {
                         WhereToFind(steps: template.setupHelp, link: template.setupLink, linkTitle: template.setupLinkTitle)
-                            .listRowBackground(Theme.card)
-                    } header: {
-                        Text("You'll need an API key")
-                    } footer: {
-                        Text("You'll paste it on the next screen, after the plugin installs.")
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
             } else if template.usesOAuth {
-                Section {
-                    Label("You'll sign in to \(template.name) next. The account is saved on your gateway.", systemImage: "person.badge.key")
+                KitCard {
+                    KitRow("You'll sign in to \(template.name) next. The account is saved on your gateway.", icon: "person.badge.key")
                         .font(.subheadline)
-                        .listRowBackground(Theme.card)
                 }
             }
 
             ForEach(template.fields) { f in
-                Section {
-                    FieldRow(field: f, value: binding(f.id)).listRowBackground(Theme.card)
-                } header: {
-                    HStack {
-                        Text(f.label)
-                        if f.optional { Text("Optional").foregroundStyle(Theme.secondaryText.opacity(0.7)) }
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        Text(f.label.uppercased())
+                        if f.optional { Text("OPTIONAL").foregroundStyle(Theme.secondaryText.opacity(0.7)) }
                     }
-                } footer: {
+                    .font(.system(size: 12, weight: .semibold))
+                    .tracking(0.4)
+                    .foregroundStyle(Theme.secondaryText)
+                    .padding(.horizontal, 6)
+                    KitCard {
+                        FieldRow(field: f, value: binding(f.id))
+                            .padding(.horizontal, 14).padding(.vertical, 10)
+                            .frame(minHeight: 50)
+                    }
                     VStack(alignment: .leading, spacing: 6) {
-                        if let e = errors[f.id] { Text(e).foregroundStyle(Theme.danger) }
+                        if let e = errors[f.id] { Text(e).font(.footnote).foregroundStyle(Theme.danger) }
                         WhereToFind(steps: f.howTo, link: f.link, linkTitle: f.linkTitle)
                     }
+                    .padding(.horizontal, 6)
                 }
             }
 
             if template.mcpServer(values: [:]) != nil {
-                Section {
-                    DisclosureGroup("Advanced") {
-                        LabeledContent("Name") {
+                VStack(alignment: .leading, spacing: 8) {
+                    DisclosureCard("Advanced") {
+                        KitRow("Name") {
                             TextField(template.serverName, text: $name)
+                                .textFieldStyle(.plain)
+                                .foregroundStyle(Theme.text)
                                 .multilineTextAlignment(.trailing)
                                 .font(.system(.body, design: .monospaced))
                                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                         }
                     }
-                    .listRowBackground(Theme.card)
-                } footer: {
-                    if store.servers.contains(where: { $0.name == cleanName }) {
-                        Text("Replaces the existing server named \(cleanName).").foregroundStyle(.orange)
-                    } else if !template.fields.isEmpty {
-                        Text("Keys are saved on your gateway, not this phone.")
+                    Group {
+                        if store.servers.contains(where: { $0.name == cleanName }) {
+                            Text("Replaces the existing server named \(cleanName).").foregroundStyle(.orange)
+                        } else if !template.fields.isEmpty {
+                            Text("Keys are saved on your gateway, not this phone.").foregroundStyle(Theme.secondaryText)
+                        }
                     }
+                    .font(.footnote)
+                    .padding(.horizontal, 6)
                 }
             }
 
-            if let e = state.error {
-                Section { Text(e).foregroundStyle(Theme.danger).listRowBackground(Theme.card) }
-            }
+            if let e = state.error { ConnectorErrorText(e) }
         }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(Theme.background)
-        .navigationTitle("")
-        .navigationBarTitleDisplayMode(.inline)
         .connectBar(template.usesOAuth ? "Connect with \(template.name)" : "Connect", busy: state.busy) {
             Task { await add() }
         }
@@ -908,7 +1041,7 @@ private struct TemplateSetupView: View {
             if name.isEmpty { name = template.serverName }
             for f in template.fields where values[f.id] == nil { values[f.id] = f.defaultValue }
         }
-        .sheet(item: $signIn) { t in
+        .appSheet(item: $signIn) { t in
             OAuthSignInView(store: store, target: t) { path.removeLast() }
         }
         .reviewAlert($state, store: store) { await afterPluginInstall() }
@@ -981,32 +1114,33 @@ private struct ListingDetailView: View {
     private var installed: Bool { store.isInstalled(item) }
 
     var body: some View {
-        List {
-            Section {
-                DetailHeader(icon: Listing.item(item).icon, name: item.name,
-                             subtitle: [item.author.map { "by \($0)" }, item.kind == .plugin ? "Plugin" : "Skill"].compactMap { $0 }.joined(separator: " · "),
-                             official: item.official)
-            }
+        KitPage(title: "", leading: .back) {
+            DetailHeader(icon: Listing.item(item).icon, name: item.name,
+                         subtitle: [item.author.map { "by \($0)" }, item.kind == .plugin ? "Plugin" : "Skill"].compactMap { $0 }.joined(separator: " · "),
+                         official: item.official)
 
-            Section {
+            KitCard {
                 HStack {
                     stat(item.installs.map { $0.formatted(.number.notation(.compactName)) } ?? "–", "Installs")
-                    Divider()
+                    Theme.hairline.frame(width: 1)
                     stat((version ?? item.version).map { "v\($0)" } ?? "–", "Version")
-                    Divider()
+                    Theme.hairline.frame(width: 1)
                     stat(item.official ? "Official" : "Community", "Publisher")
                 }
-                .listRowBackground(Theme.card)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 12)
             }
 
             if !item.summary.isEmpty {
-                Section("About") {
-                    Text(item.summary).listRowBackground(Theme.card)
+                KitSection("About") {
+                    Text(item.summary).foregroundStyle(Theme.text)
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
 
             if let readme, !readme.isEmpty {
-                Section {
+                KitSection("Details") {
                     VStack(alignment: .leading, spacing: 8) {
                         Markdown(readme)
                             .markdownTheme(Theme.markdown)
@@ -1017,30 +1151,21 @@ private struct ListingDetailView: View {
                             .foregroundStyle(Theme.accent)
                             .buttonStyle(.plain)
                     }
-                    .listRowBackground(Theme.card)
-                } header: {
-                    Text("Details")
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
 
             if let repo {
-                Section {
-                    Button { openURL(repo) } label: {
-                        Label("Source code", systemImage: "chevron.left.forwardslash.chevron.right")
+                KitCard {
+                    KitRow("Source code", icon: "chevron.left.forwardslash.chevron.right", action: { openURL(repo) }) {
+                        Image(systemName: "arrow.up.right").font(.caption.weight(.semibold))
                     }
-                    .listRowBackground(Theme.card)
                 }
             }
 
-            if let e = state.error {
-                Section { Text(e).foregroundStyle(Theme.danger).listRowBackground(Theme.card) }
-            }
+            if let e = state.error { ConnectorErrorText(e) }
         }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(Theme.background)
-        .navigationTitle("")
-        .navigationBarTitleDisplayMode(.inline)
         .connectBar(installed ? "Open" : "Connect", busy: state.busy, disabled: !installed && item.kind == .plugin && item.pluginInstall == nil) {
             if installed { path.append(store.route(for: .item(item))) } else { Task { await install() } }
         }
@@ -1056,7 +1181,7 @@ private struct ListingDetailView: View {
 
     private func stat(_ value: String, _ label: String) -> some View {
         VStack(spacing: 2) {
-            Text(value).font(.subheadline.weight(.semibold)).lineLimit(1)
+            Text(value).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text).lineLimit(1)
             Text(label).font(.caption).foregroundStyle(Theme.secondaryText)
         }
         .frame(maxWidth: .infinity)
@@ -1135,30 +1260,48 @@ private struct CategoryListView: View {
     }
 
     var body: some View {
-        List {
-            Section {
-                let q = query.trimmingCharacters(in: .whitespaces)
-                let templates = curated.map(Listing.template).filter { q.isEmpty || $0.matches(q) }
-                ForEach(templates) { row($0) }
-                let shown = searchResults ?? items
-                ForEach(shown) { item in
-                    row(.item(item))
-                        .onAppear { if searchResults == nil, item.id == items.last?.id { Task { await loadMore() } } }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                SearchField(prompt: "Search \(title.lowercased())", text: $query)
+                // Lazy, so reaching the last row is what loads the next page.
+                LazyVStack(spacing: 0) {
+                    let q = query.trimmingCharacters(in: .whitespaces)
+                    let templates = curated.map(Listing.template).filter { q.isEmpty || $0.matches(q) }
+                    ForEach(Array(templates.enumerated()), id: \.element.id) { i, l in
+                        if i > 0 { divider }
+                        row(l)
+                    }
+                    let shown = searchResults ?? items
+                    ForEach(Array(shown.enumerated()), id: \.element.id) { i, item in
+                        if i > 0 || !templates.isEmpty { divider }
+                        row(.item(item))
+                            .onAppear { if searchResults == nil, item.id == items.last?.id { Task { await loadMore() } } }
+                    }
+                    if loading {
+                        if !templates.isEmpty || !shown.isEmpty { divider }
+                        ProgressView().tint(Theme.secondaryText).frame(maxWidth: .infinity).padding(.vertical, 14)
+                    }
+                    if !loading && templates.isEmpty && shown.isEmpty {
+                        Text(error ?? (q.isEmpty ? "Nothing here yet" : "No results")).foregroundStyle(Theme.secondaryText)
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
-                if loading { ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear) }
-                if !loading && templates.isEmpty && shown.isEmpty {
-                    Text(error ?? (q.isEmpty ? "Nothing here yet" : "No results")).foregroundStyle(Theme.secondaryText)
-                        .listRowBackground(Theme.card)
-                }
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Theme.hairline))
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 32)
+            .frame(maxWidth: 640)
+            .frame(maxWidth: .infinity)
         }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(Theme.background)
-        .navigationTitle(title)
-        .navigationSubtitle("Connectors")
-        .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search \(title.lowercased())")
+        .scrollIndicators(.hidden)
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .top, spacing: 0) { KitHeader(title: title, leading: .back) }
+        .background(Theme.background.ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
         .task { if items.isEmpty { await loadMore() } }
         .task(id: query) { await search() }
     }
@@ -1166,6 +1309,8 @@ private struct CategoryListView: View {
     private func row(_ l: Listing) -> some View {
         ListingRow(listing: l, installed: store.isInstalled(l)) { path.append(store.route(for: l)) }
     }
+
+    private var divider: some View { Theme.hairline.frame(height: 1).padding(.leading, 14) }
 
     private func loadMore() async {
         guard !loading, !exhausted else { return }

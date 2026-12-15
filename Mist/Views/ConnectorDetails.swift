@@ -13,56 +13,53 @@ struct ServerDetailView: View {
     private var server: ConnectorStore.MCPServer? { store.servers.first { $0.name == name } }
 
     var body: some View {
-        List {
+        KitPage(title: name, leading: .back) {
             if let s = server {
-                Section {
+                KitCard {
                     HStack(spacing: 14) {
                         ListingIcon(source: ConnectorTemplate.featured.first { $0.serverName == s.name }.map { .template($0) } ?? .monogram(s.name), size: 56)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(s.name).font(.headline)
+                            Text(s.name).font(.headline).foregroundStyle(Theme.text)
                             Text("MCP server").font(.caption).foregroundStyle(Theme.secondaryText)
                         }
+                        Spacer(minLength: 0)
                     }
-                    LabeledContent(s.url != nil ? "URL" : "Command") {
-                        Text(s.detail).font(.system(.footnote, design: .monospaced)).lineLimit(3).textSelection(.enabled)
+                    .padding(14)
+                    KitRow(s.url != nil ? "URL" : "Command") {
+                        Text(s.detail).font(.system(.footnote, design: .monospaced)).lineLimit(3)
+                            .multilineTextAlignment(.trailing).textSelection(.enabled)
                     }
                     if s.oauth {
-                        LabeledContent("Account") {
+                        KitRow("Account") {
                             Text(authLabel(s.authState)).foregroundStyle(s.authState == "authorized" ? .green : .orange)
                         }
                     }
                 }
                 if s.oauth {
-                    Section {
-                        Button(s.authState == "authorized" ? "Sign in again" : "Sign in", systemImage: "person.badge.key") {
+                    KitSection(footer: "The sign-in is stored on the gateway and shared by its agents.") {
+                        KitRow(s.authState == "authorized" ? "Sign in again" : "Sign in", icon: "person.badge.key") {
                             if store.requireAdmin() { signIn = SignInTarget(server: s.name, displayName: s.name) }
                         }
-                    } footer: {
-                        Text("The sign-in is stored on the gateway and shared by its agents.")
                     }
                 }
-                Section {
-                    Toggle("Enabled", isOn: Binding(get: { s.enabled }, set: { on in run { try await store.setServer(s.name, enabled: on) } }))
-                        .disabled(state.busy)
-                    Button("Remove", role: .destructive) { confirmRemove = true }
-                        .disabled(state.busy)
-                } footer: {
-                    if let e = state.error { Text(e).foregroundStyle(Theme.danger) }
+                VStack(alignment: .leading, spacing: 8) {
+                    KitCard {
+                        KitToggleRow("Enabled", isOn: Binding(get: { s.enabled }, set: { on in run { try await store.setServer(s.name, enabled: on) } }))
+                            .disabled(state.busy)
+                        KitRow("Remove", role: .destructive) { confirmRemove = true }
+                            .disabled(state.busy)
+                    }
+                    if let e = state.error { ConnectorErrorText(e) }
                 }
             } else {
                 Text("This server was removed.").foregroundStyle(Theme.secondaryText)
             }
         }
-        .navigationTitle(name)
-        .navigationBarTitleDisplayMode(.inline)
         .refreshable { await store.refreshAuth() }
-        .sheet(item: $signIn) { t in OAuthSignInView(store: store, target: t) {} }
-        .confirmationDialog("Remove \(name)?", isPresented: $confirmRemove, titleVisibility: .visible) {
-            Button("Remove", role: .destructive) {
-                run { try await store.removeServer(name); dismiss() }
-            }
-        } message: {
-            Text("Agents lose these tools. You can add it again later.")
+        .appSheet(item: $signIn) { t in OAuthSignInView(store: store, target: t) {} }
+        .confirm("Remove \(name)?", isPresented: $confirmRemove,
+                 message: "Agents lose these tools. You can add it again later.", action: "Remove") {
+            run { try await store.removeServer(name); dismiss() }
         }
     }
 
@@ -99,13 +96,13 @@ struct SkillSetupView: View {
     private var skill: ConnectorStore.Skill? { store.skills.first { $0.key == key } }
 
     var body: some View {
-        ScrollView {
+        KitPage(title: skill?.name ?? key, leading: .back) {
             if let s = skill {
                 VStack(alignment: .leading, spacing: 18) {
                     HStack(spacing: 14) {
                         ListingIcon(source: s.emoji.map { .emoji($0) } ?? .monogram(s.name), size: 56)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(s.name).font(.title2.bold())
+                            Text(s.name).font(.title2.bold()).foregroundStyle(Theme.text)
                             Text(s.eligible ? "Ready" : (s.disabled ? "Turned off" : "Needs setup"))
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(s.eligible ? .green : .orange)
@@ -122,25 +119,25 @@ struct SkillSetupView: View {
                         VStack(alignment: .leading, spacing: 10) {
                             Label("Also needs on the host: " + s.missingBins.joined(separator: ", "), systemImage: "terminal")
                                 .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Theme.text)
                             ForEach(s.installers, id: \.id) { i in
-                                Button {
-                                    Task { await install(skill: s, installId: i.id) }
-                                } label: {
-                                    HStack {
-                                        if installing == i.id { ProgressView().controlSize(.small) }
-                                        Text(i.label)
+                                HStack(spacing: 10) {
+                                    KitPillButton(i.label) {
+                                        Task { await install(skill: s, installId: i.id) }
                                     }
-                                    .frame(maxWidth: .infinity)
+                                    .disabled(installing != nil)
+                                    .opacity(installing != nil && installing != i.id ? 0.45 : 1)
+                                    if installing == i.id { ProgressView().controlSize(.small).tint(Theme.secondaryText) }
                                 }
-                                .buttonStyle(.glass)
-                                .disabled(installing != nil)
                             }
                             if s.installers.isEmpty {
                                 Text("Install it on the gateway host, then pull to refresh.").font(.caption).foregroundStyle(Theme.secondaryText)
                             }
                         }
                         .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Theme.hairline))
                     }
 
                     if let e = state.error { Text(e).font(.footnote).foregroundStyle(Theme.danger) }
@@ -150,34 +147,23 @@ struct SkillSetupView: View {
                     }
 
                     if !s.missingEnv.isEmpty {
-                        Button {
+                        ConnectorPrimaryButton("Save to gateway", busy: state.busy) {
                             Task { await save(s) }
-                        } label: {
-                            HStack {
-                                if state.busy { ProgressView().controlSize(.small) }
-                                Text("Save to gateway").font(.headline)
-                            }
-                            .frame(maxWidth: .infinity).padding(.vertical, 6)
                         }
-                        .buttonStyle(.glassProminent)
                         .disabled(state.busy || s.missingEnv.allSatisfy { (values[$0] ?? "").isEmpty })
                     }
 
                     if !s.bundled || s.disabled || s.eligible {
-                        Toggle("Enabled", isOn: Binding(get: { !s.disabled }, set: { on in
-                            guard store.requireAdmin() else { return }
-                            Task { do { try await store.setSkill(s.key, enabled: on) } catch { state.error = error.localizedDescription } }
-                        }))
-                        .padding(14)
-                        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        KitCard {
+                            KitToggleRow("Enabled", isOn: Binding(get: { !s.disabled }, set: { on in
+                                guard store.requireAdmin() else { return }
+                                Task { do { try await store.setSkill(s.key, enabled: on) } catch { state.error = error.localizedDescription } }
+                            }))
+                        }
                     }
                 }
-                .padding(16)
             }
         }
-        .background(Theme.background)
-        .navigationTitle(skill?.name ?? key)
-        .navigationBarTitleDisplayMode(.inline)
         .refreshable { await store.load() }
     }
 
@@ -226,39 +212,45 @@ struct PluginDetailView: View {
 
     var body: some View {
         ConfigFormView(store: store, path: ["plugins", "entries", pluginId, "config"], title: name, embedded: true) {
-            Section {
+            KitCard {
                 HStack(spacing: 14) {
                     ListingIcon(source: template.map { .template($0) } ?? store.iconURL(catalogId: plugin?.catalogId).map { .remote($0, name) } ?? .monogram(name), size: 56)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(name).font(.headline)
+                        Text(name).font(.headline).foregroundStyle(Theme.text)
                         Text(["Plugin", plugin?.version.map { "v\($0)" }].compactMap { $0 }.joined(separator: " · "))
                             .font(.caption).foregroundStyle(Theme.secondaryText)
                     }
+                    Spacer(minLength: 0)
                 }
+                .padding(14)
                 if let p = plugin, !p.summary.isEmpty {
                     Text(p.summary).font(.footnote).foregroundStyle(Theme.secondaryText)
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if let t = template, !t.setupHelp.isEmpty {
                     WhereToFind(steps: t.setupHelp, link: t.setupLink, linkTitle: t.setupLinkTitle, title: "Where to find the key")
-                        .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         } footer: {
             if let p = plugin {
-                Section {
-                    Toggle("Enabled", isOn: Binding(get: { p.enabled }, set: { on in run { try await store.setPlugin(p.id, enabled: on) } }))
-                        .disabled(state.busy)
-                    if p.removable {
-                        Button("Uninstall", role: .destructive) { confirmRemove = true }
+                VStack(alignment: .leading, spacing: 8) {
+                    KitCard {
+                        KitToggleRow("Enabled", isOn: Binding(get: { p.enabled }, set: { on in run { try await store.setPlugin(p.id, enabled: on) } }))
                             .disabled(state.busy)
+                        if p.removable {
+                            KitRow("Uninstall", role: .destructive) { confirmRemove = true }
+                                .disabled(state.busy)
+                        }
                     }
-                } footer: {
-                    if let e = state.error { Text(e).foregroundStyle(Theme.danger) }
+                    if let e = state.error { ConnectorErrorText(e) }
                 }
             }
         }
-        .confirmationDialog("Uninstall \(name)?", isPresented: $confirmRemove, titleVisibility: .visible) {
-            Button("Uninstall", role: .destructive) { run { try await store.uninstallPlugin(pluginId); dismiss() } }
+        .confirm("Uninstall \(name)?", isPresented: $confirmRemove, action: "Uninstall") {
+            run { try await store.uninstallPlugin(pluginId); dismiss() }
         }
     }
 
@@ -292,62 +284,71 @@ struct ConfigFormView<Header: View, Footer: View>: View {
     @State private var savedAt: Date?
 
     var body: some View {
-        List {
+        KitPage(title: title, leading: .back) {
             header()
             if let nodes {
                 let basic = nodes.filter { !$0.advanced }
                 let advanced = nodes.filter(\.advanced)
                 if nodes.isEmpty {
-                    Section { Text("Nothing to set up. It's ready to use.").foregroundStyle(Theme.secondaryText) }
+                    KitCard {
+                        Text("Nothing to set up. It's ready to use.").foregroundStyle(Theme.secondaryText)
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 } else {
-                    Section("Settings") { ForEach(basic) { row($0) } }
+                    if !basic.isEmpty {
+                        KitSection("Settings") { ForEach(basic) { row($0) } }
+                    }
                     if !advanced.isEmpty {
-                        Section {
-                            DisclosureGroup("Advanced") { ForEach(advanced) { row($0) } }
-                        }
+                        DisclosureCard("Advanced") { ForEach(advanced) { row($0) } }
                     }
                     if hasChanges || savedAt != nil || saveError != nil {
-                        Section {
-                            Button {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ConnectorPrimaryButton(hasChanges ? "Save to gateway" : "Saved", busy: saving) {
                                 Task { await save() }
-                            } label: {
-                                HStack {
-                                    if saving { ProgressView().controlSize(.small) }
-                                    Text(hasChanges ? "Save to gateway" : "Saved").frame(maxWidth: .infinity)
-                                }
                             }
                             .disabled(!hasChanges || saving)
-                        } footer: {
-                            if let saveError { Text(saveError).foregroundStyle(Theme.danger) }
+                            if let saveError { ConnectorErrorText(saveError) }
                             else if nodes.contains(where: { $0.restart && changedKeys.contains($0.key) }) {
                                 Text("Saving restarts the gateway; Mist reconnects on its own.")
+                                    .font(.footnote).foregroundStyle(Theme.secondaryText)
+                                    .padding(.horizontal, 6)
                             }
                         }
                     }
                 }
             } else if let loadError {
-                Section { Text(loadError).foregroundStyle(Theme.danger) }
+                ConnectorErrorText(loadError)
             } else {
-                Section { ProgressView().frame(maxWidth: .infinity) }
+                ProgressView().tint(Theme.secondaryText).frame(maxWidth: .infinity).padding(.vertical, 14)
             }
             footer()
         }
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .refreshable { await load() }
     }
 
     @ViewBuilder private func row(_ n: ConfigNode) -> some View {
         if n.type == "boolean" {
-            Toggle(isOn: Binding(get: { bools[n.key] ?? current[n.key]?.bool ?? false }, set: { bools[n.key] = $0 })) {
+            let isOn = Binding(get: { bools[n.key] ?? current[n.key]?.bool ?? false }, set: { bools[n.key] = $0 })
+            Button { isOn.wrappedValue.toggle() } label: {
+                HStack(spacing: 12) {
+                    label(n)
+                    Spacer(minLength: 8)
+                    KitSwitch(isOn: isOn.wrappedValue)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 12)
+                .frame(minHeight: 50)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(KitRowButtonStyle())
+            .accessibilityAddTraits(.isToggle)
+            .accessibilityValue(isOn.wrappedValue ? "On" : "Off")
+        } else if !n.options.isEmpty {
+            ConfigChoiceRow(title: n.label, options: n.options,
+                            selection: Binding(get: { edits[n.key] ?? current[n.key]?.string ?? "" }, set: { edits[n.key] = $0 })) {
                 label(n)
             }
-        } else if !n.options.isEmpty {
-            Picker(selection: Binding(get: { edits[n.key] ?? current[n.key]?.string ?? "" }, set: { edits[n.key] = $0 })) {
-                Text("Default").tag("")
-                ForEach(n.options, id: \.self) { Text($0).tag($0) }
-            } label: { label(n) }
         } else if n.isEditableScalar {
             VStack(alignment: .leading, spacing: 6) {
                 label(n)
@@ -365,19 +366,32 @@ struct ConfigFormView<Header: View, Footer: View>: View {
                     .labelStyle(.iconOnly).buttonBorderShape(.capsule).controlSize(.mini).tint(Theme.accent)
                 }
                 .font(.system(.callout, design: .monospaced))
+                .textFieldStyle(.plain)
+                .foregroundStyle(Theme.text)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
             }
-            .padding(.vertical, 2)
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
         } else if n.hasChildren {
-            NavigationLink(value: ConnectorRoute.config(path: n.path, title: n.label)) { label(n) }
+            NavigationLink(value: ConnectorRoute.config(path: n.path, title: n.label)) {
+                HStack(spacing: 12) {
+                    label(n)
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Theme.secondaryText)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 12)
+                .frame(minHeight: 50)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(KitRowButtonStyle())
         }
     }
 
     private func label(_ n: ConfigNode) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
-                Text(n.label).font(.subheadline.weight(.semibold))
+                Text(n.label).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
                 if n.sensitive {
                     Label("Secret", systemImage: "key.fill").labelStyle(.titleAndIcon)
                         .font(.system(size: 10, weight: .semibold)).foregroundStyle(.orange)
@@ -445,6 +459,45 @@ extension ConfigFormView where Header == EmptyView, Footer == EmptyView {
     }
 }
 
+/// A config row that picks one of the schema's options (or the default) from an options sheet.
+private struct ConfigChoiceRow<Label: View>: View {
+    let title: String
+    let options: [String]
+    @Binding var selection: String
+    @ViewBuilder var label: () -> Label
+    @State private var open = false
+
+    init(title: String, options: [String], selection: Binding<String>, @ViewBuilder label: @escaping () -> Label) {
+        self.title = title
+        self.options = options
+        self._selection = selection
+        self.label = label
+    }
+
+    var body: some View {
+        Button { open = true } label: {
+            HStack(spacing: 12) {
+                label()
+                Spacer(minLength: 8)
+                HStack(spacing: 4) {
+                    Text(selection.isEmpty ? "Default" : selection).lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold))
+                }
+                .foregroundStyle(Theme.secondaryText)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .frame(minHeight: 50)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(KitRowButtonStyle())
+        .optionsSheet(isPresented: $open, title: title) {
+            ForEach([""] + options, id: \.self) { v in
+                KitAction(v.isEmpty ? "Default" : v, systemImage: v == selection ? "checkmark" : nil) { selection = v }
+            }
+        }
+    }
+}
+
 // MARK: - Custom MCP server
 
 struct CustomServerView: View {
@@ -470,14 +523,11 @@ struct CustomServerView: View {
     struct EnvRow: Identifiable { let id = UUID(); var key = ""; var value = "" }
 
     var body: some View {
-        ScrollView {
+        KitPage(title: "Custom MCP server", leading: .back) {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Connect any Model Context Protocol server. Its tools show up for every agent on the gateway.")
                     .font(.footnote).foregroundStyle(Theme.secondaryText)
-                Picker("Type", selection: $mode) {
-                    ForEach(Mode.allCases, id: \.self) { Text($0.rawValue) }
-                }
-                .pickerStyle(.segmented)
+                KitSegmented(options: Mode.allCases, selection: $mode) { $0.rawValue }
 
                 ConnectorFieldInput(field: ConnectorField(
                     id: "name", label: "Name", kind: .text, placeholder: "my-server",
@@ -486,24 +536,13 @@ struct CustomServerView: View {
                 if mode == .remote { remote } else { local }
 
                 if let e = state.error { Text(e).font(.footnote).foregroundStyle(Theme.danger) }
-                Button {
+                ConnectorPrimaryButton(auth == .oauth && mode == .remote ? "Add and sign in" : "Add server", busy: state.busy) {
                     Task { await add() }
-                } label: {
-                    HStack {
-                        if state.busy { ProgressView().controlSize(.small) }
-                        Text(auth == .oauth && mode == .remote ? "Add and sign in" : "Add server").font(.headline)
-                    }
-                    .frame(maxWidth: .infinity).padding(.vertical, 6)
                 }
-                .buttonStyle(.glassProminent)
                 .disabled(!valid || state.busy)
             }
-            .padding(16)
         }
-        .background(Theme.background)
-        .navigationTitle("Custom MCP server")
-        .navigationBarTitleDisplayMode(.inline)
-        .sheet(item: $signIn) { t in OAuthSignInView(store: store, target: t) { path.removeLast() } }
+        .appSheet(item: $signIn) { t in OAuthSignInView(store: store, target: t) { path.removeLast() } }
     }
 
     @ViewBuilder private var remote: some View {
@@ -513,17 +552,12 @@ struct CustomServerView: View {
                     "It's fetched from the gateway host, so tailnet and LAN addresses work if the host can reach them."]),
             value: $url, error: url.isEmpty ? nil : ConnectorField(id: "url", label: "", kind: .url).validate(url))
 
-        VStack(alignment: .leading, spacing: 10) {
-            Picker("Transport", selection: $transport) {
-                Text("Streamable HTTP").tag("streamable-http")
-                Text("SSE").tag("sse")
+        KitCard {
+            KitChoiceRow(title: "Transport", options: ["streamable-http", "sse"], selection: $transport) {
+                $0 == "sse" ? "SSE" : "Streamable HTTP"
             }
-            Picker("Authentication", selection: $auth) {
-                ForEach(Auth.allCases, id: \.self) { Text($0.rawValue) }
-            }
+            KitChoiceRow(title: "Authentication", options: Auth.allCases, selection: $auth) { $0.rawValue }
         }
-        .padding(14)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
 
         switch auth {
         case .bearer:
@@ -555,9 +589,9 @@ struct CustomServerView: View {
 
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Environment variables").font(.subheadline.weight(.semibold))
+                Text("Environment variables").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text)
                 Spacer()
-                Button("Add", systemImage: "plus") { env.append(EnvRow()) }.font(.caption.weight(.semibold))
+                KitPillButton("Add") { env.append(EnvRow()) }
             }
             Text("API keys the server reads from its environment. The README lists the names.")
                 .font(.caption).foregroundStyle(Theme.secondaryText)
@@ -569,12 +603,16 @@ struct CustomServerView: View {
                     Button { env.removeAll { $0.id == row.id } } label: { Image(systemName: "minus.circle.fill") }
                         .buttonStyle(.plain).foregroundStyle(Theme.danger)
                 }
+                .textFieldStyle(.plain)
+                .foregroundStyle(Theme.text)
                 .padding(10)
                 .background(Color.black.opacity(0.3), in: RoundedRectangle(cornerRadius: 10))
             }
         }
         .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Theme.hairline))
     }
 
     private var cleanName: String {

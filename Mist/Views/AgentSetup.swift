@@ -5,7 +5,7 @@ import SwiftUI
 /// each one up as a character with a photo, name, bio and color.
 struct AgentSetupView: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
+    private var dismiss = SheetDismiss()
     let gatewayID: UUID
 
     @State private var connection: GatewayConnection?
@@ -27,12 +27,13 @@ struct AgentSetupView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Theme.background)
-            .navigationTitle("Add agents")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button(agents == nil ? "Later" : "Cancel") { dismiss() } }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                KitHeader(title: "Add agents", leading: .none) {
+                    KitGlassButton(agents == nil ? "Later" : "Cancel") { dismiss() }
+                }
             }
+            .background(Theme.background.ignoresSafeArea())
+            .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: Int.self) { i in
                 AgentDraftPage(draft: $drafts[i], index: i, count: drafts.count, gatewayName: gatewayName) {
                     if i + 1 < drafts.count { path.append(i + 1) } else { finish() }
@@ -59,12 +60,12 @@ struct AgentSetupView: View {
             case .failed(let message):
                 Text("Couldn't connect").font(.title2.bold())
                 note(message)
-                Button("Try again") { connection?.reconnectNow() }.buttonStyle(.glass)
+                KitPillButton("Try again") { connection?.reconnectNow() }
             case .connected:
                 if let loadError {
                     Text("Couldn't load agents").font(.title2.bold())
                     note(loadError)
-                    Button("Try again") { Task { await load() } }.buttonStyle(.glass)
+                    KitPillButton("Try again") { Task { await load() } }
                 } else {
                     ProgressView()
                     note("Finding agents on \(gatewayName)…")
@@ -108,52 +109,61 @@ struct AgentSetupView: View {
     // MARK: Picking
 
     private func picker(_ agents: [AgentInfo]) -> some View {
-        List {
-            Section {
-                ForEach(agents) { a in
-                    let existing = model.character(for: a, on: gatewayID)
-                    Button { toggle(a.id) } label: {
-                        HStack(spacing: 14) {
-                            AgentAvatar(agent: a, size: 48)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(a.name).font(.body.weight(.semibold)).foregroundStyle(.white)
-                                Text(a.isDefault ? "\(a.id) · default" : a.id)
-                                    .font(.system(.caption, design: .monospaced))
-                                    .foregroundStyle(Theme.secondaryText)
-                            }
-                            Spacer()
-                            if let existing {
-                                Text("Added as \(existing.displayName)").font(.caption).foregroundStyle(Theme.secondaryText)
-                            } else {
-                                Image(systemName: selected.contains(a.id) ? "checkmark.circle.fill" : "circle")
-                                    .font(.title2)
-                                    .foregroundStyle(selected.contains(a.id) ? Theme.mist : Theme.secondaryText)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(existing != nil)
-                }
-            } header: {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Who do you want to talk to?").font(.title2.bold()).foregroundStyle(.white)
+                    Text("Who do you want to talk to?").font(.title2.bold()).foregroundStyle(Theme.text)
                     Text(agents.isEmpty ? "\(gatewayName) has no agents yet." : "Agents on \(gatewayName). Each one becomes a contact you can chat with.")
                         .font(.subheadline).foregroundStyle(Theme.secondaryText)
                 }
-                .textCase(nil)
-                .padding(.bottom, 8)
+                .padding(.horizontal, 6)
+                if !agents.isEmpty {
+                    KitCard {
+                        ForEach(agents) { a in
+                            agentRow(a)
+                        }
+                    }
+                }
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 24)
+            .frame(maxWidth: 640)
+            .frame(maxWidth: .infinity)
         }
-        .scrollContentBackground(.hidden)
+        .scrollIndicators(.hidden)
         .safeAreaInset(edge: .bottom) {
-            Button { start(agents) } label: {
-                Text(selected.isEmpty ? "Done" : "Continue with \(selected.count)")
-                    .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6)
-            }
-            .buttonStyle(.glassProminent)
-            .padding(.horizontal, 20).padding(.bottom, 8)
+            KitPrimaryButton(selected.isEmpty ? "Done" : "Continue with \(selected.count)") { start(agents) }
+                .frame(maxWidth: 480)
+                .padding(.horizontal, 20).padding(.bottom, 8)
         }
+    }
+
+    private func agentRow(_ a: AgentInfo) -> some View {
+        let existing = model.character(for: a, on: gatewayID)
+        return Button { toggle(a.id) } label: {
+            HStack(spacing: 14) {
+                AgentAvatar(agent: a, size: 48)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(a.name).font(.body.weight(.semibold)).foregroundStyle(Theme.text)
+                    Text(a.isDefault ? "\(a.id) · default" : a.id)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(Theme.secondaryText)
+                }
+                Spacer()
+                if let existing {
+                    Text("Added as \(existing.displayName)").font(.caption).foregroundStyle(Theme.secondaryText)
+                } else {
+                    Image(systemName: selected.contains(a.id) ? "checkmark.circle.fill" : "circle")
+                        .font(.title2)
+                        .foregroundStyle(selected.contains(a.id) ? Theme.mist : Theme.secondaryText)
+                }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(KitRowButtonStyle())
+        .disabled(existing != nil)
     }
 
     private func toggle(_ id: String) {
@@ -197,29 +207,17 @@ private struct AgentDraftPage: View {
     private var valid: Bool { !draft.character.name.trimmingCharacters(in: .whitespaces).isEmpty }
 
     var body: some View {
-        Form {
-            Section {
-                PhotoEditor(photo: $draft.photo, color: draft.character.color, original: draft.agent.avatar)
-                    .frame(maxWidth: .infinity)
-                    .listRowBackground(Color.clear)
+        KitPage(title: count > 1 ? "\(index + 1) of \(count)" : "Set up \(draft.agent.name)", leading: .back) {
+            KitGlassButton(index + 1 < count ? "Next" : "Done", prominent: true, action: next).disabled(!valid)
+        } content: {
+            PhotoEditor(photo: $draft.photo, color: draft.character.color, original: draft.agent.avatar)
+                .frame(maxWidth: .infinity)
+            KitSection(footer: "Talks to the `\(draft.agent.id)` agent on \(gatewayName).") {
+                KitTextField("Name", text: $draft.character.name)
+                KitTextField("About", text: $draft.character.about, axis: .vertical)
             }
-            Section {
-                TextField("Name", text: $draft.character.name)
-                TextField("About", text: $draft.character.about, axis: .vertical).lineLimit(2...6)
-            } footer: {
-                Text("Talks to the `\(draft.agent.id)` agent on \(gatewayName).")
-            }
-            Section("Color") {
-                ColorPaletteRow(selection: $draft.character.colorHex)
-            }
-        }
-        .scrollContentBackground(.hidden)
-        .background(Theme.background)
-        .navigationTitle(count > 1 ? "\(index + 1) of \(count)" : "Set up \(draft.agent.name)")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button(index + 1 < count ? "Next" : "Done", action: next).disabled(!valid)
+            KitSection("Color") {
+                ColorPaletteRow(selection: $draft.character.colorHex).padding(.horizontal, 12)
             }
         }
     }
@@ -263,19 +261,18 @@ struct PhotoEditor: View {
             } else {
                 MistAvatar(size: 112, color: color)
             }
-            HStack(spacing: 16) {
+            HStack(spacing: 10) {
                 PhotosPicker(selection: $item, matching: .images) {
-                    Text(photo == nil ? "Add photo" : "Change photo")
+                    KitPillLabel(photo == nil ? "Add photo" : "Change photo")
                 }
+                .buttonStyle(.plain)
                 if let original, photo !== original {
-                    Button("Use gateway photo") { photo = original }
+                    KitPillButton("Use gateway photo") { photo = original }
                 }
                 if photo != nil {
-                    Button("Remove", role: .destructive) { photo = nil }
+                    KitPillButton("Remove", role: .destructive) { photo = nil }
                 }
             }
-            .font(.subheadline.weight(.medium))
-            .buttonStyle(.borderless)
         }
         .onChange(of: item) { _, item in
             Task {

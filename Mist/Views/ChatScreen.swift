@@ -4,6 +4,7 @@ struct ChatScreen: View {
     @Environment(AppModel.self) private var model
     let chat: GatewayChat
     let character: Character
+    @State private var commandPick: CommandPick?
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -11,11 +12,19 @@ struct ChatScreen: View {
 
             MessageList(chat: chat)
                 .safeAreaInset(edge: .top) { Color.clear.frame(height: chat.isViewingOther ? 136 : 100) }
-                .safeAreaInset(edge: .bottom) { Composer(chat: chat) }
+                .safeAreaInset(edge: .bottom) {
+                    Composer(chat: chat) { onPick in commandPick = CommandPick(onPick: onPick) }
+                }
 
             header
         }
+        // Presented here, not in the composer, so the Mac panel covers the whole chat.
+        .appSheet(item: $commandPick) { pick in
+            CommandBrowser(commands: chat.commands, onPick: pick.onPick)
+                .environment(\.characterColor, AppSettings.shared.accent(for: character.color))
+        }
         .environment(\.characterColor, AppSettings.shared.accent(for: character.color))
+        .environment(\.gatewayConnection, chat.connection)
         .environment(\.sendMessage) { text in Task { await chat.send(text, attachments: []) } }
         .overlayPreferenceValue(ReactionAnchorKey.self) { anchors in
             GeometryReader { geo in
@@ -42,8 +51,10 @@ struct ChatScreen: View {
                 .allowsHitTesting(false)
 
             HStack(alignment: .top) {
-                GlassIconButton(systemName: "line.3.horizontal") {
-                    withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) { model.drawerOpen.toggle() }
+                if !model.splitLayout {
+                    GlassIconButton(systemName: "line.3.horizontal") {
+                        withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) { model.drawerOpen.toggle() }
+                    }
                 }
                 Spacer()
                 GlassIconButton(systemName: "tray.full") {
@@ -239,4 +250,9 @@ struct ConnectionBanner: View {
             EmptyView()
         }
     }
+}
+
+struct CommandPick: Identifiable {
+    let id = UUID()
+    let onPick: (SlashCommand) -> Void
 }

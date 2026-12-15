@@ -18,13 +18,16 @@ extension EnvironmentValues {
 
 enum ReplySegment: Identifiable, Equatable {
     case text(id: String, String)
+    case voice(id: String, VoiceNotePayload)
+    case buildingVoice(id: String)
     case component(id: String, JSONValue)
     case building(id: String)
     case invalid(id: String, String)
 
     var id: String {
         switch self {
-        case .text(let id, _), .component(let id, _), .building(let id), .invalid(let id, _): id
+        case .text(let id, _), .voice(let id, _), .buildingVoice(let id),
+             .component(let id, _), .building(let id), .invalid(let id, _): id
         }
     }
 }
@@ -32,17 +35,131 @@ enum ReplySegment: Identifiable, Equatable {
 enum ReplySegmenter {
     static let fenceNames: Set<String> = ["mist-ui", "mistui", "mist"]
 
-    /// Splits on component fences, then on blank lines (each paragraph is its own bubble,
-    /// the way agents write for chat apps). Lists, tables and code stay with their bubble.
-    /// When `completedOnly` is true, holds back the trailing in-progress bubble or component
-    /// so live replies only emit finished bubbles in full.
+    /// Splits on `[[tts:text]]...[[/tts:text]]` voice blocks, component fences, then blank lines
+    /// (each paragraph is its own bubble, the way agents write for chat apps). Lists, tables and
+    /// code stay with their bubble. When `completedOnly` is true, holds back the trailing
+    /// in-progress bubble, voice note, or component so live replies only emit finished segments.
     static func split(_ text: String, baseID: String, completedOnly: Bool = false) -> [ReplySegment] {
+        if !text.localizedCaseInsensitiveContains("[[tts") {
+            return splitFencesAndBubbles(text, baseID: baseID, startIndex: 0, completedOnly: completedOnly)
+        }
+        return splitWithVoice(text, baseID: baseID, completedOnly: completedOnly)
+    }
+
+    private static func splitWithVoice(_ text: String, baseID: String, completedOnly: Bool) -> [ReplySegment] {
+        var out: [ReplySegment] = []
+        func nextID() -> String { out.isEmpty ? baseID : "\(baseID)#\(out.count)" }
+
+        // Scan for `[[tts:text]]...[[/tts:text]]` blocks and standalone `[[tts]]` / `[[tts:k=v]]` tags.
+        var cursor = text.startIndex
+        var hasExplicitVoiceBlock = false
+        var hasStandaloneTtsTag = false
+        var plainParts: [(range: Range<String.Index>, isTrailing: Bool)] = []
+
+        func findTag(from start: String.Index) -> (kind: String, range: Range<String.Index>)? {
+            var i = start
+            while let open = text[i...].range(of: "[[") {
+                guard let close = text[open.upperBound...].range(of: "]]") else { return nil }
+                let raw = text[open.upperBound..<close.lowerBound]
+                    .filter { !$0.isWhitespace }
+                    .lowercased()
+                let fullRange = open.lowerBound..<close.upperBound
+                if raw == "tts:text" { return ("open", fullRange) }
+                if raw == "/tts:text" { return ("close", fullRange) }
+                if raw == "tts" || raw == "/tts" || (raw.hasPrefix("tts:") && raw.contains("=")) {
+                    return ("flag", fullRange)
+                }
+                i = close.upperBound
+            }
+            return nil
+        }
+
+        while cursor < text.endIndex {
+            guard let tag = findTag(from: cursor) else {
+                let tail = String(text[cursor...])
+                if !tail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    plainParts.append((cursor..<text.endIndex, true))
+                    out.append(contentsOf: splitFencesAndBubbles(tail, baseID: baseID, startIndex: out.count, completedOnly: completedOnly))
+                }
+                cursor = text.endIndex
+                break
+            }
+
+            let before = String(text[cursor..<tag.range.lowerBound])
+            if !before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                plainParts.append((cursor..<tag.range.lowerBound, false))
+                out.append(contentsOf: splitFencesAndBubbles(before, baseID: baseID, startIndex: out.count, completedOnly: false))
+            }
+
+            switch tag.kind {
+            case "open":
+                hasExplicitVoiceBlock = true
+                // Find matching closing `[[/tts:text]]`
+                var scan = tag.range.upperBound
+                var closeRange: Range<String.Index>?
+                while let next = findTag(from: scan) {
+                    if next.kind == "close" {
+                        closeRange = next.range
+                        break
+                    }
+                    scan = next.range.upperBound
+                }
+                if let closeRange {
+                    let spoken = String(text[tag.range.upperBound..<closeRange.lowerBound])
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !spoken.isEmpty {
+                        out.append(.voice(id: nextID(), VoiceNotePayload(text: spoken)))
+                    }
+                    cursor = closeRange.upperBound
+                } else {
+                    // Unclosed `[[tts:text]]`
+                    if completedOnly {
+                        // Hold back while still streaming so raw TTS text never flashes as a bubble.
+                    } else {
+                        let spoken = String(text[tag.range.upperBound...])
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !spoken.isEmpty {
+                            out.append(.voice(id: nextID(), VoiceNotePayload(text: spoken)))
+                        } else {
+                            out.append(.buildingVoice(id: nextID()))
+                        }
+                    }
+                    cursor = text.endIndex
+                }
+            case "flag":
+                hasStandaloneTtsTag = true
+                cursor = tag.range.upperBound
+            default:
+                // Stray `[[/tts:text]]` without open
+                cursor = tag.range.upperBound
+            }
+        }
+
+        // If the reply used `[[tts]]` (or `[[tts:k=v]]`) without a `[[tts:text]]` block,
+        // turn the spoken text into a voice note once finalized.
+        if hasStandaloneTtsTag && !hasExplicitVoiceBlock && !completedOnly {
+            let spoken = out.compactMap { seg -> String? in
+                if case .text(_, let t) = seg { return t }
+                return nil
+            }.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !spoken.isEmpty {
+                out.removeAll { if case .text = $0 { return true }; return false }
+                out.insert(.voice(id: baseID, VoiceNotePayload(text: spoken)), at: 0)
+            }
+        }
+        return out
+    }
+
+    private static func splitFencesAndBubbles(_ text: String, baseID: String, startIndex: Int, completedOnly: Bool) -> [ReplySegment] {
         var out: [ReplySegment] = []
         var buffer: [String] = []
         var component: [String]?
         var inCode = false
 
-        func nextID() -> String { out.isEmpty ? baseID : "\(baseID)#\(out.count)" }
+        func nextID() -> String {
+            let idx = startIndex + out.count
+            return idx == 0 ? baseID : "\(baseID)#\(idx)"
+        }
         func flush(all: Bool) {
             for chunk in bubbles(buffer, completedOnly: !all) { out.append(.text(id: nextID(), chunk)) }
             buffer = []
@@ -53,7 +170,7 @@ enum ReplySegmenter {
             if component != nil {
                 if trimmed.hasPrefix("```") {
                     let raw = component!.joined(separator: "\n")
-                    if let data = raw.data(using: .utf8), let json = try? JSONDecoder().decode(JSONValue.self, from: data) {
+                    if let json = JSONValue.parse(Data(raw.utf8)) {
                         out.append(.component(id: nextID(), json))
                     } else {
                         out.append(.invalid(id: nextID(), raw))
@@ -89,7 +206,7 @@ enum ReplySegmenter {
     /// Returns only the completed bubbles/components from an in-flight reply.
     static func completedLive(_ rawText: String) -> [ReplySegment] {
         // Hide a tag that's still being typed, e.g. a trailing `[[rea`.
-        let cleaned = MessageText.cleanAssistant(rawText.replacing(#/\[\[[^\]]*$/#, with: "")).0
+        let cleaned = MessageText.cleanAssistant(MessageText.dropUnclosedTag(rawText)).0
         guard !cleaned.isEmpty else { return [] }
         return split(cleaned, baseID: "live", completedOnly: true)
     }
@@ -124,13 +241,26 @@ enum ReplySegmenter {
     }
 
     private static func isContinuation(_ line: String) -> Bool {
-        line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("|") ||
-            line.firstMatch(of: #/^\d+[.)]\s/#) != nil
+        if line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("|") { return true }
+        // `^\d+[.)]\s`, without a Regex (this runs per line on every streamed token).
+        guard let p = numberedPrefix(line), p.hasMarker else { return false }
+        return p.rest.first?.isWhitespace == true
     }
 
     /// True if a single partial line could still become a list continuation on the next token.
     private static func couldBeContinuation(_ line: String) -> Bool {
-        line == "-" || line == "*" || line.firstMatch(of: #/^\d+[.)]?$/#) != nil
+        if line == "-" || line == "*" { return true }
+        // `^\d+[.)]?$`
+        guard let p = numberedPrefix(line) else { return false }
+        return p.rest.isEmpty
+    }
+
+    /// Splits leading ASCII digits and an optional `.`/`)`; nil when the line doesn't start with a digit.
+    private static func numberedPrefix(_ line: String) -> (hasMarker: Bool, rest: Substring)? {
+        let rest = line.drop { $0.isASCII && $0.isNumber }
+        guard rest.startIndex != line.startIndex else { return nil }
+        if let c = rest.first, c == "." || c == ")" { return (true, rest.dropFirst()) }
+        return (false, rest)
     }
 }
 
@@ -140,7 +270,7 @@ struct GenUIView: View {
     let node: JSONValue
     /// Types that draw their own card, so they aren't wrapped in another.
     static let selfChromed: Set<String> = ["card", "song", "track", "album", "media", "video", "podcast", "embed",
-                                           "ticker", "metric", "stat", "link"]
+                                           "ticker", "metric", "stat", "link", "voice", "audio"]
 
     var body: some View {
         let roots = node.array ?? [node]
@@ -233,6 +363,10 @@ struct GenNode: View {
         case "map": GenMap(node: node)
         case "link": GenLink(node: node)
         case "song", "track", "album", "media", "video", "podcast": GenMedia(node: node)
+        case "voice", "audio":
+            if let payload = VoiceNotePayload(node: node) {
+                VoiceNoteBubble(payload: payload)
+            }
         case "embed":
             if let url = node.str("url").flatMap(URL.init(string:)) {
                 if MediaService.detect(url) != nil { GenMedia(node: node) } else { RichLinkCard(url: url) }

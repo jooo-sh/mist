@@ -215,7 +215,7 @@ final class GatewayConnection {
             case .data(let d): data = d
             @unknown default: return nil
             }
-            return try? JSONDecoder().decode(JSONValue.self, from: data)
+            return JSONValue.parse(data)
         }.value
     }
 

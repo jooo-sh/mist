@@ -50,22 +50,13 @@ struct AppIconSettingsSection: View {
 
     var body: some View {
         if UIApplication.shared.supportsAlternateIcons {
-            Section {
+            KitSection("App icon", footer: errorMessage ?? "Auto Dark follows iOS Home Screen Customize (Light, Dark, and Tinted).") {
                 HStack(spacing: 10) {
                     ForEach(AppIconOption.allCases) { option in
                         iconCard(for: option)
                     }
                 }
-                .padding(.vertical, 6)
-                .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
-            } header: {
-                Text("App icon")
-            } footer: {
-                if let errorMessage {
-                    Text(errorMessage).foregroundStyle(Theme.danger)
-                } else {
-                    Text("Auto Dark follows iOS Home Screen Customize (Light, Dark, and Tinted).")
-                }
+                .padding(12)
             }
             .onAppear {
                 selected = .matching(alternateIconName: UIApplication.shared.alternateIconName)

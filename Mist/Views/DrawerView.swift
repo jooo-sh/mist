@@ -10,10 +10,7 @@ struct DrawerView: View {
     var body: some View {
         @Bindable var model = model
         VStack(alignment: .leading, spacing: 0) {
-            Picker("Section", selection: $model.drawerTab) {
-                ForEach(AppModel.DrawerTab.allCases, id: \.self) { Text($0.rawValue) }
-            }
-            .pickerStyle(.segmented)
+            KitSegmented(options: AppModel.DrawerTab.allCases, selection: $model.drawerTab) { $0.rawValue }
             .padding(.horizontal, 16)
             .padding(.top, 8)
             .padding(.bottom, 12)

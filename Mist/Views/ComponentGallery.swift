@@ -8,6 +8,8 @@ struct ComponentGallery: View {
     private let sample = #"""
     here's how things look today [[react:👀]]
 
+    [[tts:text]]hey, just wanted to send you a quick voice note to say everything is looking super clean today[[/tts:text]]
+
     ```mist-ui
     {"type": "ticker", "symbol": "AAPL", "name": "Apple Inc.", "price": 231.40, "change": -2.15, "changePercent": -0.92, "spark": [234.1, 233.6, 232.2, 232.9, 231.8, 231.4]}
     ```

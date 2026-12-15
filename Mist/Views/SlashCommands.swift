@@ -217,42 +217,59 @@ struct CommandSuggestions: View {
 
 /// Full searchable list of commands, grouped by category.
 struct CommandBrowser: View {
-    @Environment(\.dismiss) private var dismiss
+    private var dismiss = SheetDismiss()
     @Environment(\.characterColor) private var accent
     let commands: [SlashCommand]
     var onPick: (SlashCommand) -> Void
     @State private var query = ""
 
+    init(commands: [SlashCommand], onPick: @escaping (SlashCommand) -> Void) {
+        self.commands = commands
+        self.onPick = onPick
+    }
+
     var body: some View {
-        NavigationStack {
-            List {
-                if query.isEmpty {
-                    let groups = Dictionary(grouping: commands, by: \.category)
-                    ForEach(SlashCommand.categoryOrder.filter { groups[$0] != nil } +
-                            groups.keys.filter { !SlashCommand.categoryOrder.contains($0) }.sorted(), id: \.self) { cat in
-                        Section(SlashCommand.title(for: cat)) {
-                            ForEach(groups[cat]!.sorted { $0.trigger < $1.trigger }) { row($0) }
-                        }
+        KitPage(title: "Commands") {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(Theme.secondaryText)
+                TextField("", text: $query, prompt: Text("Search commands").foregroundStyle(Theme.secondaryText))
+                    .textFieldStyle(.plain)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 44)
+            .glassEffect(.regular, in: .capsule)
+
+            if commands.isEmpty {
+                empty("No commands", "Connect to load this agent's commands.")
+            } else if query.isEmpty {
+                let groups = Dictionary(grouping: commands, by: \.category)
+                ForEach(SlashCommand.categoryOrder.filter { groups[$0] != nil } +
+                        groups.keys.filter { !SlashCommand.categoryOrder.contains($0) }.sorted(), id: \.self) { cat in
+                    KitSection(SlashCommand.title(for: cat)) {
+                        ForEach(groups[cat]!.sorted { $0.trigger < $1.trigger }) { row($0) }
                     }
+                }
+            } else {
+                let found = SlashCommand.search(commands, query)
+                if found.isEmpty {
+                    empty("No results", "Nothing matches “\(query)”.")
                 } else {
-                    ForEach(SlashCommand.search(commands, query)) { row($0) }
+                    KitCard { ForEach(found) { row($0) } }
                 }
             }
-            .overlay {
-                if commands.isEmpty {
-                    ContentUnavailableView("No commands", systemImage: "command",
-                                           description: Text("Connect to load this agent's commands."))
-                } else if !query.isEmpty && SlashCommand.search(commands, query).isEmpty {
-                    ContentUnavailableView.search(text: query)
-                }
-            }
-            .scrollContentBackground(.hidden)
-            .background(Theme.background)
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search commands")
-            .navigationTitle("Commands")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
         }
+    }
+
+    private func empty(_ title: String, _ detail: String) -> some View {
+        VStack(spacing: 8) {
+            Image(systemName: "command").font(.system(size: 28)).foregroundStyle(Theme.secondaryText)
+            Text(title).font(.headline).foregroundStyle(Theme.text)
+            Text(detail).font(.footnote).foregroundStyle(Theme.secondaryText).multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 48)
     }
 
     private func row(_ c: SlashCommand) -> some View {
@@ -282,8 +299,10 @@ struct CommandBrowser: View {
                     }
                 }
             }
-            .padding(.vertical, 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14).padding(.vertical, 11)
+            .contentShape(Rectangle())
         }
-        .listRowBackground(Theme.card)
+        .buttonStyle(KitRowButtonStyle())
     }
 }
