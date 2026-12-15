@@ -1,5 +1,4 @@
 import Foundation
-import KeychainAccess
 import UIKit
 
 struct GatewayError: LocalizedError {
@@ -273,7 +272,7 @@ final class GatewayConnection {
         guard r["status"]?.string == "approved" else {
             throw GatewayError(code: "REJECTED", message: "The request was rejected on the gateway host.", details: nil)
         }
-        if let token = r["deviceToken"]?.string { try? Keychain.mist.set(token, key: deviceTokenKey) }
+        if let token = r["deviceToken"]?.string { SecretStore.mist.set(token, key: deviceTokenKey) }
         wantsAdmin = true
         reconnectNow()
     }
@@ -298,7 +297,7 @@ final class GatewayConnection {
         }
         let sharedToken = profile.token
         let scopes = requestedScopes
-        let storedDeviceToken = try? Keychain.mist.get(deviceTokenKey)
+        let storedDeviceToken = SecretStore.mist.get(deviceTokenKey)
         let authToken = sharedToken ?? storedDeviceToken
         let platform = "ios"
         let family = UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
@@ -338,7 +337,7 @@ final class GatewayConnection {
             let hello = try await request("connect", params, timeout: .seconds(30))
             guard task === t else { return }
             if let token = hello["auth"]?["deviceToken"]?.string {
-                try? Keychain.mist.set(token, key: deviceTokenKey)
+                SecretStore.mist.set(token, key: deviceTokenKey)
             }
             grantedScopes = Set(hello["auth"]?["scopes"]?.array?.compactMap(\.string) ?? scopes)
             if let a = hello["policy"]?["attachments"] {

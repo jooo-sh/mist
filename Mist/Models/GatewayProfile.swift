@@ -1,5 +1,4 @@
 import Foundation
-import KeychainAccess
 
 /// A saved OpenClaw gateway. The token lives in the Keychain, not in UserDefaults.
 struct GatewayProfile: Codable, Identifiable, Hashable {
@@ -8,21 +7,21 @@ struct GatewayProfile: Codable, Identifiable, Hashable {
     var url: String
 
     var token: String? {
-        let t = try? Keychain.mist.get("token.\(id.uuidString)")
+        let t = SecretStore.mist.get("token.\(id.uuidString)")
         return (t?.isEmpty ?? true) ? nil : t
     }
 
     func setToken(_ value: String?) {
         if let value, !value.isEmpty {
-            try? Keychain.mist.set(value, key: "token.\(id.uuidString)")
+            SecretStore.mist.set(value, key: "token.\(id.uuidString)")
         } else {
-            try? Keychain.mist.remove("token.\(id.uuidString)")
+            SecretStore.mist.remove("token.\(id.uuidString)")
         }
     }
 
     func forgetSecrets() {
-        try? Keychain.mist.remove("token.\(id.uuidString)")
-        try? Keychain.mist.remove("deviceToken.\(id.uuidString)")
+        SecretStore.mist.remove("token.\(id.uuidString)")
+        SecretStore.mist.remove("deviceToken.\(id.uuidString)")
     }
 
     /// Accepts `wss://host`, `https://host`, `host.ts.net`, or `100.x.y.z:18789`.

@@ -1,6 +1,5 @@
 import CryptoKit
 import Foundation
-import KeychainAccess
 
 /// Stable Ed25519 identity the gateway uses for device pairing.
 /// deviceId = hex(sha256(raw public key)), matching OpenClaw's fingerprint.
@@ -16,13 +15,12 @@ struct DeviceIdentity {
     }
 
     static func loadOrCreate() -> DeviceIdentity {
-        let keychain = Keychain.mist
-        if let data = try? keychain.getData("device.ed25519"),
+        if let data = SecretStore.mist.getData("device.ed25519"),
            let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: data) {
             return DeviceIdentity(privateKey: key)
         }
         let key = Curve25519.Signing.PrivateKey()
-        try? keychain.set(key.rawRepresentation, key: "device.ed25519")
+        SecretStore.mist.set(key.rawRepresentation, key: "device.ed25519")
         return DeviceIdentity(privateKey: key)
     }
 
@@ -34,10 +32,6 @@ struct DeviceIdentity {
          token ?? "", nonce, platform.trimmingCharacters(in: .whitespaces).lowercased(),
          deviceFamily.trimmingCharacters(in: .whitespaces).lowercased()].joined(separator: "|")
     }
-}
-
-extension Keychain {
-    static let mist = Keychain(service: Bundle.main.bundleIdentifier ?? "mist").accessibility(.afterFirstUnlockThisDeviceOnly)
 }
 
 extension Data {
