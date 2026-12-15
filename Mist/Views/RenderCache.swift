@@ -46,8 +46,11 @@ enum MarkdownCache {
         return c
     }()
 
+    static func removeAll() { cache.removeAllObjects() }
+
     static func render(_ text: String) -> Rendered {
-        let key = text as NSString
+        // Inline runs bake in the accent and text size, so those are part of the key.
+        let key = "\(AppSettings.shared.themeID)|\(Theme.chatFontSize)|\(text)" as NSString
         if let hit = cache.object(forKey: key) { return hit.value }
         let rendered = inline(text).map(Rendered.inline) ?? .blocks(MarkdownContent(text))
         cache.setObject(Box(rendered), forKey: key)
@@ -62,7 +65,8 @@ enum MarkdownCache {
         for run in Array(s.runs) {
             let intent = run.inlinePresentationIntent ?? []
             let code = intent.contains(.code)
-            var font = Font.system(size: code ? 14 : 16,
+            let size = Theme.chatFontSize
+            var font = Font.system(size: code ? size - 2 : size,
                                    weight: intent.contains(.stronglyEmphasized) ? .semibold : .regular,
                                    design: code ? .monospaced : .default)
             if intent.contains(.emphasized) { font = font.italic() }
@@ -109,6 +113,12 @@ final class ImageCache {
         c.countLimit = 300
         return c
     }()
+
+    /// Drops every cached image; views refetch what they still show.
+    func removeAll() {
+        entries.removeAllObjects()
+        URLCache.shared.removeAllCachedResponses()
+    }
 
     func entry(_ url: URL) -> Entry {
         if let e = entries.object(forKey: url as NSURL) { return e }

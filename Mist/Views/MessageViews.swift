@@ -28,7 +28,7 @@ struct UserBubbleBody: View {
     let text: String
     var body: some View {
         Text(text)
-            .font(.system(size: 16))
+            .font(.system(size: Theme.chatFontSize))
             .foregroundStyle(Theme.accentText)
             .padding(.horizontal, 14).padding(.vertical, 9)
             .background(color, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -45,7 +45,7 @@ struct AssistantBubbleBody: View {
             case .inline(let s):
                 Text(s)
                     .foregroundStyle(.white)
-                    .lineSpacing(16 * 0.18)
+                    .lineSpacing(Theme.chatFontSize * 0.18)
                     .tint(Theme.accent)
             case .blocks(let content):
                 Markdown(content)
@@ -221,7 +221,7 @@ struct Reactable: ViewModifier {
                 .padding(.top, emoji == nil ? 0 : 14)
                 .contentShape(Rectangle())
                 .onLongPressGesture(minimumDuration: 0.3) {
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    Haptics.impact(.medium)
                     chat.reactionTarget = ReactionTarget(partID: partID, text: text, isUser: isUser)
                 }
                 .animation(.spring(response: 0.3, dampingFraction: 0.7), value: emoji)

@@ -732,7 +732,7 @@ struct GenButtons: View {
                 let it = items[i]
                 let primary = (it.str("style") ?? (i == 0 ? "primary" : "secondary")) == "primary"
                 Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    Haptics.impact()
                     if let u = it.str("url"), let url = URL(string: u) { openURL(url) }
                     else { send(it.str("send") ?? it.str("label") ?? "") }
                 } label: {

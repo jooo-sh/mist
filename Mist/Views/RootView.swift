@@ -58,6 +58,8 @@ struct RootView: View {
                 dismissSplash()
             }
         }
+        .tint(Theme.accent)
+        .animation(.easeInOut(duration: 0.25), value: AppSettings.shared.themeID)
     }
 
     private var splashReady: Bool {

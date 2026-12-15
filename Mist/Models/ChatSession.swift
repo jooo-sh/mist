@@ -519,6 +519,10 @@ final class GatewayChat {
     }
 
     private static func pacingDelay(for segment: ReplySegment) -> Duration {
+        baseDelay(for: segment) * AppSettings.shared.replyPacing.scale
+    }
+
+    private static func baseDelay(for segment: ReplySegment) -> Duration {
         switch segment {
         case .text(_, let text):
             let ms = min(1050, 500 + text.count * 4)

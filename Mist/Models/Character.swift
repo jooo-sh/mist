@@ -140,6 +140,13 @@ final class ReactionStore {
         UserDefaults.standard.set(values, forKey: "reactions")
     }
 
+    var count: Int { values.count }
+
+    func removeAll() {
+        values = [:]
+        UserDefaults.standard.removeObject(forKey: "reactions")
+    }
+
     static let choices = ["❤️", "👍", "👎", "😂", "‼️", "❓"]
 }
 

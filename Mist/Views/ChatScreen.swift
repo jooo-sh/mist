@@ -15,7 +15,7 @@ struct ChatScreen: View {
 
             header
         }
-        .environment(\.characterColor, character.color)
+        .environment(\.characterColor, AppSettings.shared.accent(for: character.color))
         .environment(\.sendMessage) { text in Task { await chat.send(text, attachments: []) } }
         .overlayPreferenceValue(ReactionAnchorKey.self) { anchors in
             GeometryReader { geo in

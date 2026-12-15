@@ -10,7 +10,6 @@ struct MistApp: App {
             RootView()
                 .environment(model)
                 .preferredColorScheme(.dark)
-                .tint(Theme.accent)
                 .onAppear { model.startActive() }
                 .onChange(of: phase) { _, new in
                     model.notifications.handleScenePhase(new, hasRunningChat: model.hasRunningChat)

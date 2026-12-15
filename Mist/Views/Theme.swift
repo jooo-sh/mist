@@ -2,38 +2,53 @@ import MarkdownUI
 import SwiftUI
 
 enum Theme {
-    // Mist palette
-    static let accent = Color(hex: 0x4FD8FF)
-    static let mist = Color(hex: 0x4FD8FF)
-    static let accentText = Color(hex: 0x03121C)
-    static let background = Color(hex: 0x090C12)
-    static let bubble = Color(hex: 0x161C27)
-    static let card = Color(hex: 0x11161F)
-    static let hairline = Color(hex: 0x1D2430)
-    static let text = Color(hex: 0xE4ECF5)
-    static let secondaryText = Color(hex: 0x7D8A9C)
-    static let danger = Color(hex: 0xFF6B8A)
+    // Read through `AppSettings`, so views redraw when the theme changes.
+    private static var p: ThemePalette { AppSettings.shared.palette }
+    static var accent: Color { Color(hex: p.accent) }
+    static var mist: Color { Color(hex: p.accent) }
+    static var accentText: Color { Color(hex: p.accentText) }
+    static var background: Color { Color(hex: p.background) }
+    static var bubble: Color { Color(hex: p.bubble) }
+    static var card: Color { Color(hex: p.card) }
+    static var hairline: Color { Color(hex: p.hairline) }
+    static var text: Color { Color(hex: p.text) }
+    static var secondaryText: Color { Color(hex: p.secondaryText) }
+    static var danger: Color { Color(hex: p.danger) }
+    /// Body size for chat bubbles, from the Text size setting.
+    static var chatFontSize: CGFloat { AppSettings.shared.textSize.points }
 
-    static let markdown = MarkdownUI.Theme()
-        .text { ForegroundColor(.white); FontSize(16) }
+    static var markdown: MarkdownUI.Theme {
+        let key = "\(p.id)-\(chatFontSize)"
+        if let cached = markdownCache[key] { return cached }
+        let t = makeMarkdown(accent: accent, size: chatFontSize)
+        markdownCache[key] = t
+        return t
+    }
+
+    nonisolated(unsafe) private static var markdownCache: [String: MarkdownUI.Theme] = [:]
+
+    private static func makeMarkdown(accent: Color, size: CGFloat) -> MarkdownUI.Theme {
+        MarkdownUI.Theme()
+        .text { ForegroundColor(.white); FontSize(size) }
         .link { ForegroundColor(accent) }
         .code { FontFamilyVariant(.monospaced); FontSize(.em(0.88)); BackgroundColor(Color.white.opacity(0.08)) }
         .strong { FontWeight(.semibold) }
-        .heading1 { c in c.label.markdownMargin(top: 8, bottom: 4).markdownTextStyle { FontWeight(.bold); FontSize(20) } }
-        .heading2 { c in c.label.markdownMargin(top: 8, bottom: 4).markdownTextStyle { FontWeight(.bold); FontSize(18) } }
-        .heading3 { c in c.label.markdownMargin(top: 6, bottom: 2).markdownTextStyle { FontWeight(.semibold); FontSize(16) } }
+        .heading1 { c in c.label.markdownMargin(top: 8, bottom: 4).markdownTextStyle { FontWeight(.bold); FontSize(size + 4) } }
+        .heading2 { c in c.label.markdownMargin(top: 8, bottom: 4).markdownTextStyle { FontWeight(.bold); FontSize(size + 2) } }
+        .heading3 { c in c.label.markdownMargin(top: 6, bottom: 2).markdownTextStyle { FontWeight(.semibold); FontSize(size) } }
         .paragraph { c in c.label.relativeLineSpacing(.em(0.18)).markdownMargin(top: 0, bottom: 8) }
         .listItem { c in c.label.markdownMargin(top: .em(0.2)) }
         .codeBlock { c in
             ScrollView(.horizontal, showsIndicators: false) {
                 c.label
-                    .markdownTextStyle { FontFamilyVariant(.monospaced); FontSize(13); ForegroundColor(.white.opacity(0.9)) }
+                    .markdownTextStyle { FontFamilyVariant(.monospaced); FontSize(size - 3); ForegroundColor(.white.opacity(0.9)) }
                     .padding(12)
             }
             .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 12))
             .overlay(alignment: .topTrailing) { CopyButton(text: c.content).padding(6) }
             .markdownMargin(top: 4, bottom: 8)
         }
+    }
 }
 
 extension Color {

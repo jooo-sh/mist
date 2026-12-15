@@ -7,7 +7,8 @@ extension EnvironmentValues {
 /// The default crystal avatar: an elongated octahedron with shaded
 /// facets, bright edges, a glowing core and orbiting motes. Spins faster while she's working.
 struct MistAvatar: View {
-    @Environment(\.pauseAvatarAnimation) private var paused
+    @Environment(\.pauseAvatarAnimation) private var pausedByScreen
+    private var paused: Bool { pausedByScreen || !AppSettings.shared.animateAvatars }
     var size: CGFloat = 56
     var active = false
     var color: Color = Theme.mist

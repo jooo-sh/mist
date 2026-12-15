@@ -182,6 +182,11 @@ final class AppModel {
         startActive()
     }
 
+    /// Live state of a gateway's connection (idle when nothing has dialed it).
+    func status(ofGateway id: UUID) -> GatewayConnection.State {
+        connections[id]?.state ?? .idle
+    }
+
     func status(of character: Character) -> GatewayConnection.State {
         chats[character.id]?.connection.state ?? character.gatewayID.flatMap { connections[$0]?.state } ?? .idle
     }

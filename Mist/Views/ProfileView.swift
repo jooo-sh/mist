@@ -57,7 +57,7 @@ struct ProfileView: View {
                     let built = await Task.detached(priority: .userInitiated) { ChatLibrary(messages: messages) }.value
                     if !Task.isCancelled { library = built }
                 }
-                .environment(\.characterColor, c.color)
+                .environment(\.characterColor, AppSettings.shared.accent(for: c.color))
                 .environment(\.sendMessage) { text in
                     Task { await chat?.send(text, attachments: []) }
                     dismiss()

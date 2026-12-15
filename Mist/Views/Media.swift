@@ -153,7 +153,7 @@ struct GenMedia: View {
                 Spacer(minLength: 4)
                 if !isVideo {
                     Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        Haptics.impact()
                         if let preview { player.toggle(preview) } else if let url { openURL(url) }
                     } label: {
                         ZStack {
