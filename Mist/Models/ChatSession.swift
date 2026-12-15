@@ -434,7 +434,9 @@ final class GatewayChat {
                    let key = p["sessionKey"]?.string,
                    let session = sessions.first(where: { $0.key == key || key.hasSuffix(":" + $0.key) || $0.key.hasSuffix(":" + key) }) {
                     let text = TranscriptParser.text(of: p["message"])
-                    if !text.isEmpty { onAssistantReply?(text, session.key, session.title) }
+                    if !text.isEmpty, TranscriptParser.isAgentReply(p["message"], text: text) {
+                        onAssistantReply?(text, session.key, session.title)
+                    }
                 }
                 return
             }
@@ -516,7 +518,7 @@ final class GatewayChat {
             parts = []
         }
         let ts = message?["timestamp"]?.double.map { Date(timeIntervalSince1970: $0 / 1000) } ?? .now
-        if !text.isEmpty {
+        if !text.isEmpty, TranscriptParser.isAgentReply(message, text: text) {
             onAssistantReply?(text, selectedKey, selectedTitle)
         }
         let cleaned = MessageText.cleanAssistant(text).0

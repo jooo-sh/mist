@@ -245,6 +245,16 @@ enum TranscriptParser {
         return v.compactDescription
     }
 
+    /// Whether a `final` chat event is something the agent actually said, as opposed to a gateway
+    /// system event (e.g. "Exec completed (…)" when a background command finishes) that never
+    /// shows up as a chat bubble.
+    static func isAgentReply(_ message: JSONValue?, text: String) -> Bool {
+        if let role = message?["role"]?.string, role != "assistant" { return false }
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let systemPrefixes = ["Exec completed (", "Exec failed (", "Exec denied (", "System:"]
+        return !systemPrefixes.contains { t.hasPrefix($0) }
+    }
+
     static func text(of message: JSONValue?) -> String {
         guard let message else { return "" }
         if let s = message["content"]?.string { return s }
