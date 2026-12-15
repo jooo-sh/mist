@@ -1,0 +1,428 @@
+import Foundation
+import UIKit
+
+struct SessionRow: Identifiable, Equatable {
+    let key: String
+    var title: String
+    var preview: String?
+    var updatedAt: Date?
+    var isMain: Bool
+    var isRunning: Bool
+    /// e.g. "Sonnet 5.5"
+    var modelName: String?
+    var id: String { key }
+
+    init?(_ v: JSONValue) {
+        guard let key = v["key"]?.string else { return nil }
+        self.key = key
+        let label = v["label"]?.string ?? v["derivedTitle"]?.string ?? v["displayName"]?.string
+        isMain = v["isMain"]?.bool ?? false
+        title = isMain ? "Main chat" : (label?.isEmpty == false ? label! : Self.humanize(key))
+        preview = v["lastMessagePreview"]?.string
+        let ts = v["updatedAt"]?.double ?? v["lastAssistantMessage"]?["timestamp"]?.double ?? v["createdAt"]?.double
+        updatedAt = ts.map { Date(timeIntervalSince1970: $0 / 1000) }
+        isRunning = v["hasActiveRun"]?.bool ?? false
+        modelName = v["modelDisplayName"]?.string ?? v["model"]?.string
+    }
+
+    /// `agent:main:openai-user:notes-2` -> `Notes 2`, `agent:main:dashboard:6edd…` -> `Dashboard`.
+    static func humanize(_ key: String) -> String {
+        var parts = key.split(separator: ":").map(String.init)
+        if parts.first == "agent", parts.count > 2 { parts.removeFirst(2) }
+        let isID = { (s: String) in s.count >= 8 && s.allSatisfy { $0.isHexDigit || $0 == "-" } }
+        let words = parts.filter { !isID($0) && !["openai-user", "direct", "dm"].contains($0) }
+        guard let last = words.last else { return "Session" }
+        let text = last.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ")
+        return text.prefix(1).uppercased() + text.dropFirst()
+    }
+}
+
+struct PendingAttachment: Identifiable, Equatable {
+    let id = UUID()
+    let fileName: String
+    let mimeType: String
+    let data: Data
+    var isImage: Bool { mimeType.hasPrefix("image/") }
+    var thumbnail: UIImage? { isImage ? UIImage(data: data) : nil }
+}
+
+/// The message bubble currently lifted for a reaction.
+struct ReactionTarget: Equatable {
+    let partID: String
+    let text: String
+    let isUser: Bool
+}
+
+/// Live state for one character: its session roster and the open conversation.
+@MainActor
+@Observable
+final class GatewayChat {
+    let connection: GatewayConnection
+    let characterID: UUID
+    /// The character's configured agent; nil means the gateway's default agent.
+    let agentId: String?
+    /// The gateway's default agent id (`agents.list` `defaultId`), looked up when `agentId` is nil.
+    /// Without it, an unfiltered session list mixes every agent's main chat.
+    private var defaultAgentId: String?
+    var effectiveAgentId: String? { agentId ?? defaultAgentId }
+    var sessions: [SessionRow] = []
+    var selectedKey: String?
+    /// The character's main conversation; other sessions (automations etc.) live under Activity.
+    var mainKey: String?
+    var onMainPreview: ((String?, Date?) -> Void)?
+    var onAssistantReply: ((String, String?, String?) -> Void)?
+    var onUserSent: (() -> Void)?
+    var messages: [ChatMessage] = []
+    var isLoadingHistory = false
+    /// True once initial sessions + history have loaded at least once on a live connection.
+    private(set) var hasBootstrapped = false
+
+    // Live run
+    var runId: String?
+    var streamingText = ""
+    var liveTools: [ToolCall] = []
+    var statusLabel: String?
+    var lastError: String?
+    var optimisticUser: ChatMessage?
+    var reactionTarget: ReactionTarget?
+    var commands: [SlashCommand] = []
+
+    var isRunning: Bool { runId != nil || optimisticUser != nil }
+
+    private var listenerIds: [UUID] = []
+    private var messageCache: [String: [ChatMessage]] = [:]
+    private var rosterRefresh: Task<Void, Never>?
+    private var bootstrapTask: Task<Void, Never>?
+
+    init(connection: GatewayConnection, characterID: UUID, agentId: String?) {
+        self.connection = connection
+        self.characterID = characterID
+        self.agentId = agentId
+        listenerIds.append(connection.onEvent { [weak self] name, payload in self?.handle(name, payload) })
+        listenerIds.append(connection.onConnected { [weak self] in self?.scheduleBootstrap() })
+    }
+
+    var selectedTitle: String {
+        sessions.first { $0.key == selectedKey }?.title ?? "Main chat"
+    }
+
+    var isViewingOther: Bool { selectedKey != nil && mainKey != nil && selectedKey != mainKey }
+    var otherSessions: [SessionRow] { sessions.filter { $0.key != mainKey } }
+    var mainSession: SessionRow? { sessions.first { $0.key == mainKey } }
+
+    func reactionKey(_ partID: String) -> String {
+        "\(characterID.uuidString)|\(selectedKey ?? "")|\(partID)"
+    }
+
+    // MARK: Loading
+
+    /// Starts (or restarts) bootstrap, cancelling any earlier in-flight bootstrap so
+    /// rapid reconnects can never race or clobber loading state.
+    func scheduleBootstrap() {
+        bootstrapTask?.cancel()
+        bootstrapTask = Task { [weak self] in
+            await self?.bootstrap()
+        }
+    }
+
+    func refreshOnForeground() async {
+        guard connection.state == .connected else { return }
+        if !hasBootstrapped || selectedKey == nil {
+            if !isLoadingHistory { scheduleBootstrap() }
+        } else {
+            await reloadHistory()
+        }
+    }
+
+    func bootstrap() async {
+        lastError = nil
+        isLoadingHistory = messages.isEmpty
+        defer {
+            if !Task.isCancelled { isLoadingHistory = false }
+        }
+        if agentId == nil, defaultAgentId == nil,
+           let r = try? await connection.request("agents.list", [:]) {
+            guard !Task.isCancelled else { return }
+            defaultAgentId = r["defaultId"]?.string
+        }
+        guard !Task.isCancelled else { return }
+        await loadSessions(subscribe: true)
+        guard !Task.isCancelled else { return }
+        if selectedKey == nil || !sessions.contains(where: { $0.key == selectedKey }) {
+            selectedKey = mainKey
+        }
+        if let key = selectedKey { await open(key) }
+        guard !Task.isCancelled else { return }
+        if selectedKey != nil, connection.state == .connected, lastError == nil {
+            hasBootstrapped = true
+        }
+        await loadCommands()
+    }
+
+    func loadCommands() async {
+        var params: [String: JSONValue] = ["includeArgs": true]
+        if let agentId = effectiveAgentId { params["agentId"] = .string(agentId) }
+        if let mainKey { params["sessionKey"] = .string(mainKey) }
+        if let r = try? await connection.request("commands.list", .object(params)) {
+            var seen = Set<String>()
+            commands = (r["commands"]?.array ?? []).compactMap(SlashCommand.init).filter { seen.insert($0.trigger).inserted }
+        }
+    }
+
+    func loadSessions(subscribe: Bool = false) async {
+        var params: [String: JSONValue] = ["limit": 60, "includeDerivedTitles": true, "includeLastMessage": true, "ownerFirst": true]
+        if let agentId = effectiveAgentId { params["agentId"] = .string(agentId) }
+        do {
+            let result: JSONValue?
+            if subscribe {
+                let raw = try await connection.request("sessions.subscribe", .object(params))
+                let list = raw["list"] ?? raw
+                if (list["sessions"]?.array ?? []).isEmpty {
+                    result = try await connection.request("sessions.list", .object(params))
+                } else {
+                    result = list
+                }
+            } else {
+                result = try await connection.request("sessions.list", .object(params))
+            }
+            guard !Task.isCancelled else { return }
+            sessions = (result?["sessions"]?.array ?? []).compactMap(SessionRow.init)
+            let agent = effectiveAgentId
+            let main = sessions.first { $0.isMain && (agent == nil || $0.key.hasPrefix("agent:\(agent!):")) }
+                ?? sessions.first { $0.isMain && agent == nil && $0.key == "agent:main:main" }
+            mainKey = main?.key ?? agent.map { "agent:\($0):main" } ?? sessions.first?.key
+            if let main {
+                onMainPreview?(main.preview.map { MessageText.cleanAssistant(MessageText.stripVia($0)).0 }, main.updatedAt)
+            }
+            lastError = nil
+        } catch {
+            guard !Task.isCancelled else { return }
+            lastError = error.localizedDescription
+        }
+    }
+
+    /// Opens a session. Reopening the current one (after a reconnect or returning to the app)
+    /// refreshes in place instead of blanking the list; switching shows that session's last
+    /// loaded messages straight away while it refreshes.
+    func open(_ key: String) async {
+        let old = selectedKey
+        if old != key {
+            if let old { messageCache[old] = messages }
+            selectedKey = key
+            reactionTarget = nil
+            clearLive()
+            optimisticUser = nil
+            messages = messageCache[key] ?? []
+            if let old { _ = try? await connection.request("sessions.messages.unsubscribe", ["key": .string(old)]) }
+        }
+        lastError = nil
+        isLoadingHistory = messages.isEmpty
+        defer { if !Task.isCancelled { isLoadingHistory = false } }
+        _ = try? await connection.request("sessions.messages.subscribe", ["key": .string(key)])
+        guard !Task.isCancelled else { return }
+        await reloadHistory()
+    }
+
+    /// Stops listening; used when the chat is replaced (its connection may live on for others).
+    func detach() {
+        for id in listenerIds { connection.removeListener(id) }
+        listenerIds = []
+        rosterRefresh?.cancel()
+        bootstrapTask?.cancel()
+    }
+
+    func reloadHistory() async {
+        guard let key = selectedKey else { return }
+        do {
+            let h = try await connection.request("chat.history", ["sessionKey": .string(key), "limit": 80, "maxChars": 8000])
+            // The user switched sessions while this was loading.
+            guard !Task.isCancelled, key == selectedKey else { return }
+            var fresh = TranscriptParser.parse(h["messages"]?.array ?? [])
+            // Keep locally committed messages the server copy doesn't have yet, so a reply never
+            // blinks out while history catches up.
+            let recent = fresh.suffix(12).map(\.plainText)
+            let pending = messages.filter { m in
+                (m.id.hasPrefix("local-") || m.id.hasPrefix("pending-")) && !recent.contains { $0.contains(m.plainText) }
+            }
+            fresh.append(contentsOf: pending)
+            if fresh != messages { messages = fresh }
+            lastError = nil
+            hasBootstrapped = true
+            if let run = h["inFlightRun"], let id = run["runId"]?.string {
+                runId = id
+                streamingText = run["text"]?.string ?? ""
+                statusLabel = "is working"
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            lastError = error.localizedDescription
+        }
+    }
+
+    func openMain() async {
+        if let mainKey, mainKey != selectedKey { await open(mainKey) }
+    }
+
+    // MARK: Sending
+
+    func send(_ text: String, attachments: [PendingAttachment]) async {
+        guard let key = selectedKey else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !attachments.isEmpty else { return }
+        lastError = nil
+
+        for a in attachments {
+            let limit = a.isImage ? connection.attachmentLimits.image : connection.attachmentLimits.file
+            if a.data.count > limit {
+                lastError = "\(a.fileName) is larger than this gateway allows (\(limit / 1_048_576) MB)"
+                return
+            }
+        }
+
+        var parts: [MessagePart] = attachments.map { .image(id: $0.id.uuidString, caption: $0.fileName) }
+        if !trimmed.isEmpty { parts.append(.text(id: "pending-text", trimmed)) }
+        optimisticUser = ChatMessage(id: "pending-\(UUID())", role: .user, parts: parts, timestamp: .now)
+        statusLabel = "is thinking"
+
+        let att: [JSONValue] = attachments.map {
+            ["type": .string($0.isImage ? "image" : "file"), "mimeType": .string($0.mimeType),
+             "fileName": .string($0.fileName), "content": .string($0.data.base64EncodedString()),
+             "sizeBytes": .number(Double($0.data.count))]
+        }
+        var params: [String: JSONValue] = [
+            "sessionKey": .string(key), // Commands go through untagged so the gateway still parses them.
+            "message": .string(trimmed.hasPrefix("/") ? trimmed : "\(MessageText.viaTag) \(trimmed)"),
+            "idempotencyKey": .string(UUID().uuidString),
+        ]
+        if !att.isEmpty { params["attachments"] = .array(att) }
+        do {
+            let r = try await connection.request("chat.send", .object(params), timeout: .seconds(120))
+            if let id = r["runId"]?.string { runId = id }
+            onUserSent?()
+        } catch {
+            optimisticUser = nil
+            statusLabel = nil
+            lastError = error.localizedDescription
+        }
+    }
+
+    func stop() async {
+        guard let key = selectedKey else { return }
+        var p: [String: JSONValue] = ["sessionKey": .string(key)]
+        if let runId { p["runId"] = .string(runId) }
+        _ = try? await connection.request("chat.abort", .object(p))
+    }
+
+    // MARK: Events
+
+    private func matches(_ payload: JSONValue) -> Bool {
+        guard let key = selectedKey, let k = payload["sessionKey"]?.string else { return false }
+        return k == key || k.hasSuffix(":" + key) || key.hasSuffix(":" + k)
+    }
+
+    private func handle(_ name: String, _ p: JSONValue) {
+        switch name {
+        case "chat":
+            guard matches(p) else {
+                if p["state"]?.string == "final",
+                   let key = p["sessionKey"]?.string,
+                   let session = sessions.first(where: { $0.key == key || key.hasSuffix(":" + $0.key) || $0.key.hasSuffix(":" + key) }) {
+                    let text = TranscriptParser.text(of: p["message"])
+                    if !text.isEmpty { onAssistantReply?(text, session.key, session.title) }
+                }
+                return
+            }
+            if let id = p["runId"]?.string { runId = id }
+            switch p["state"]?.string {
+            case "status":
+                statusLabel = Self.phaseLabel(p["phase"]?.string)
+            case "delta":
+                let full = (p["message"] != nil && p["message"] != .null) ? TranscriptParser.text(of: p["message"]) : nil
+                let next: String
+                if let full { next = full }
+                else if p["replace"]?.bool == true { next = p["deltaText"]?.string ?? "" }
+                else { next = streamingText + (p["deltaText"]?.string ?? "") }
+                // The gateway ends a stream with an empty `replace` just before `final`; keep
+                // what's on screen instead of flashing back to the typing dots.
+                if next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !streamingText.isEmpty { break }
+                streamingText = next
+                statusLabel = "is typing"
+            case "final":
+                commitFinal(p["message"])
+            case "aborted", "error":
+                if p["state"]?.string == "error" { lastError = p["errorMessage"]?.string ?? "The run failed" }
+                Task {
+                    await reloadHistory()
+                    clearLive()
+                    optimisticUser = nil
+                }
+            default: break
+            }
+        case "agent":
+            guard p["stream"]?.string == "tool", let runId, p["runId"]?.string == runId else { return }
+            applyTool(p["data"] ?? .null)
+        case "session.tool":
+            guard matches(p) else { return }
+            applyTool(p["data"] ?? .null)
+        case "sessions.changed", "socket.drain":
+            rosterRefresh?.cancel()
+            rosterRefresh = Task {
+                try? await Task.sleep(for: .milliseconds(600))
+                guard !Task.isCancelled else { return }
+                await loadSessions()
+            }
+        default: break
+        }
+    }
+
+    /// Shows the finished reply straight from the `final` event (no gap while history reloads),
+    /// then refreshes history quietly so ids and anything from other clients line up.
+    private func commitFinal(_ message: JSONValue?) {
+        var added: [ChatMessage] = []
+        if let u = optimisticUser { added.append(u) }
+        let text = message.map { TranscriptParser.text(of: $0) } ?? streamingText
+        if !text.isEmpty {
+            let ts = message?["timestamp"]?.double.map { Date(timeIntervalSince1970: $0 / 1000) } ?? .now
+            let id = "local-\(runId ?? UUID().uuidString)"
+            added.append(ChatMessage(id: id, role: .assistant, parts: [.text(id: "\(id)-0", text)], timestamp: ts))
+            onAssistantReply?(text, selectedKey, selectedTitle)
+        }
+        if !added.isEmpty { messages = TranscriptParser.clean(messages + added) }
+        clearLive()
+        optimisticUser = nil
+        Task { await reloadHistory() }
+    }
+
+    private func applyTool(_ d: JSONValue) {
+        let id = d["toolCallId"]?.string ?? d["id"]?.string ?? UUID().uuidString
+        let name = d["name"]?.string ?? d["tool"]?.string ?? "tool"
+        let phase = d["phase"]?.string ?? "start"
+        var call = liveTools.first { $0.id == id } ?? ToolCall(id: id, name: name)
+        if let args = d["args"] ?? d["arguments"], args != .null {
+            call.arguments = args
+            call.title = args["title"]?.string ?? call.title
+        }
+        call.isRunning = !(phase == "result" || phase == "end" || phase == "error")
+        if let r = d["result"] ?? d["partialResult"] { call.result = TranscriptParser.resultText(r["content"] ?? r) }
+        call.isError = d["isError"]?.bool ?? (phase == "error")
+        if let i = liveTools.firstIndex(where: { $0.id == id }) { liveTools[i] = call } else { liveTools.append(call) }
+        statusLabel = "is working"
+    }
+
+    private func clearLive() {
+        runId = nil
+        streamingText = ""
+        liveTools = []
+        statusLabel = nil
+    }
+
+    static func phaseLabel(_ phase: String?) -> String {
+        switch phase {
+        case "preparing_context": return "Gathering context"
+        case "starting_model": return "is thinking"
+        case "preparing_workspace", "creating_worktree", "naming_worktree": return "Preparing workspace"
+        case "running_setup", "provisioning_environment": return "Setting up"
+        default: return "is working"
+        }
+    }
+}

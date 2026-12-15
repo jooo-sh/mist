@@ -1,0 +1,6 @@
+{
+  "characters": [
+    { "name": "Nova", "color": "#B69CFF", "about": "Your main agent", "photo": "nova.png" },
+    { "name": "Scout", "agentId": "research", "color": "#6EE7B7", "about": "Research agent" }
+  ]
+}

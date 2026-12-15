@@ -1,0 +1,6 @@
+// Shared build settings. Override per machine in Config/Local.xcconfig (gitignored);
+// see Config/Local.example.xcconfig.
+BUNDLE_ID_PREFIX = com.example
+DEVELOPMENT_TEAM =
+
+#include? "Local.xcconfig"
