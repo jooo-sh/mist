@@ -192,13 +192,7 @@ final class GatewayConnection {
         while !Task.isCancelled {
             do {
                 let message = try await t.receive()
-                let data: Data
-                switch message {
-                case .string(let s): data = Data(s.utf8)
-                case .data(let d): data = d
-                @unknown default: continue
-                }
-                guard let frame = try? JSONDecoder().decode(JSONValue.self, from: data) else { continue }
+                guard let frame = await Self.decode(message) else { continue }
                 await handle(frame, on: t)
             } catch {
                 guard task === t else { return }
@@ -209,6 +203,20 @@ final class GatewayConnection {
                 return
             }
         }
+    }
+
+    /// Decodes a frame off the main thread. History replies can be hundreds of KB, and decoding
+    /// them on the main thread stalls scrolling. Frames are still handled one at a time, in order.
+    private nonisolated static func decode(_ message: URLSessionWebSocketTask.Message) async -> JSONValue? {
+        await Task.detached(priority: .userInitiated) { () -> JSONValue? in
+            let data: Data
+            switch message {
+            case .string(let s): data = Data(s.utf8)
+            case .data(let d): data = d
+            @unknown default: return nil
+            }
+            return try? JSONDecoder().decode(JSONValue.self, from: data)
+        }.value
     }
 
     private func handle(_ frame: JSONValue, on t: URLSessionWebSocketTask) async {

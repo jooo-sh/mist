@@ -109,6 +109,9 @@ private struct DrawerSlideContainer<Drawer: View, Main: View>: View {
     @State private var dragX: CGFloat = 0
     @State private var dragStartX: CGFloat = 0
     @State private var dragAxis: DragAxis?
+    /// True once the drawer has finished opening. Its avatars only animate then, so they never
+    /// compete with the slide itself.
+    @State private var settled = false
     @GestureState private var isDragging = false
 
     private static var spring: Animation { .spring(response: 0.36, dampingFraction: 0.88) }
@@ -119,7 +122,6 @@ private struct DrawerSlideContainer<Drawer: View, Main: View>: View {
             let base: CGFloat = isOpen ? width : 0
             let offset = min(max(base + dragX, 0), width)
             let progress = width > 0 ? Double(offset / width) : 0
-            let drawerVisible = isOpen || offset > 0
 
             ZStack(alignment: .leading) {
                 Theme.background.ignoresSafeArea()
@@ -134,7 +136,7 @@ private struct DrawerSlideContainer<Drawer: View, Main: View>: View {
                     }
                     .allowsHitTesting(isOpen)
                     .accessibilityHidden(!isOpen)
-                    .environment(\.pauseAvatarAnimation, !drawerVisible)
+                    .environment(\.pauseAvatarAnimation, !(isOpen && settled && dragAxis != .horizontal))
 
                 main
                     .frame(width: geo.size.width)
@@ -207,6 +209,12 @@ private struct DrawerSlideContainer<Drawer: View, Main: View>: View {
                         }
                     }
             )
+            .task(id: isOpen) {
+                settled = false
+                guard isOpen else { return }
+                try? await Task.sleep(for: .milliseconds(450))
+                if !Task.isCancelled { settled = true }
+            }
             .onChange(of: isDragging) { _, dragging in
                 guard !dragging else { return }
                 // Handles system-cancelled gestures where onEnded never fires, without racing onEnded.

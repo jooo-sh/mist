@@ -825,12 +825,8 @@ struct GenImage: View {
     let node: JSONValue
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            AsyncImage(url: node.str("url").flatMap(URL.init(string:))) { phase in
-                switch phase {
-                case .success(let img): img.resizable().scaledToFill()
-                case .failure: Image(systemName: "photo").foregroundStyle(Theme.secondaryText)
-                default: ProgressView()
-                }
+            CachedImage(url: node.str("url").flatMap(URL.init(string:))) { failed in
+                if failed { Image(systemName: "photo").foregroundStyle(Theme.secondaryText) } else { ProgressView() }
             }
             .frame(maxWidth: .infinity)
             .frame(height: CGFloat(node.num("height") ?? 180))

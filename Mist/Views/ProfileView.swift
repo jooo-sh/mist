@@ -8,7 +8,8 @@ struct ProfileView: View {
     let characterID: UUID
     @State private var editing: Character?
     @State private var collapsed = false
-    @State private var stretch: CGFloat = 0
+    /// Pull-down overscroll. Kept in a class so only the hero re-renders while you pull, not the page.
+    @State private var stretch = StretchBox()
     @State private var library = ChatLibrary(messages: [])
     @State private var tab: LibraryTab = .media
     @State private var confirmDelete = false
@@ -26,7 +27,9 @@ struct ProfileView: View {
                 let libraryKey = "\(chat?.messages.count ?? 0)-\(chat?.messages.last?.id ?? "")"
                 ScrollView {
                     VStack(spacing: 0) {
-                        hero(c, chat: chat, width: geo.size.width, height: heroHeight)
+                        StretchReader(box: stretch) { s in
+                            hero(c, chat: chat, width: geo.size.width, height: heroHeight, stretch: s)
+                        }
                         details(c, chat: chat)
                             .padding(.horizontal, 16)
                             .padding(.top, 18)
@@ -45,11 +48,14 @@ struct ProfileView: View {
                 .onScrollGeometryChange(for: CGFloat.self) {
                     max(0, -($0.contentOffset.y + $0.contentInsets.top))
                 } action: { _, v in
-                    stretch = v
+                    if stretch.value != v { stretch.value = v }
                 }
                 .overlay(alignment: .top) { topBar(c, collapsed: collapsed) }
                 .task(id: libraryKey) {
-                    library = ChatLibrary(messages: chat?.messages ?? [])
+                    // Scanning every message for links and components is slow; do it off the main thread.
+                    let messages = chat?.messages ?? []
+                    let built = await Task.detached(priority: .userInitiated) { ChatLibrary(messages: messages) }.value
+                    if !Task.isCancelled { library = built }
                 }
                 .environment(\.characterColor, c.color)
                 .environment(\.sendMessage) { text in
@@ -72,13 +78,15 @@ struct ProfileView: View {
 
     // MARK: Hero
 
-    private func hero(_ c: Character, chat: GatewayChat?, width: CGFloat, height: CGFloat) -> some View {
+    private func hero(_ c: Character, chat: GatewayChat?, width: CGFloat, height: CGFloat, stretch: CGFloat) -> some View {
         let state = model.status(of: c)
         let modelName = chat?.mainSession?.modelName
         return ZStack(alignment: .bottomLeading) {
             art(c, chat: chat, size: CGSize(width: width, height: height + stretch))
             // Progressive blur and fade into the page, so the text sits on the picture.
             art(c, chat: chat, size: CGSize(width: width, height: height + stretch))
+                // A frozen frame is enough under a 26pt blur; animating it re-blurred the crystal every frame.
+                .environment(\.pauseAvatarAnimation, true)
                 .blur(radius: 26)
                 .mask(LinearGradient(stops: [.init(color: .clear, location: 0.5), .init(color: .black, location: 0.82)],
                                      startPoint: .top, endPoint: .bottom))
@@ -456,12 +464,14 @@ private struct MediaTile: View {
     @ViewBuilder private var content: some View {
         switch item.kind {
         case .image(let u):
-            AsyncImage(url: u) { $0.resizable().scaledToFill() } placeholder: { ProgressView() }
+            CachedImage(url: u) { failed in
+                if failed { Image(systemName: "photo").foregroundStyle(Theme.secondaryText) } else { ProgressView() }
+            }
         case .media(let n):
             let service = MediaService.detect(url)
             ZStack(alignment: .bottomLeading) {
                 if let art = n.str("artwork").flatMap(URL.init(string:)) {
-                    AsyncImage(url: art) { $0.resizable().scaledToFill() } placeholder: { Color.clear }
+                    CachedImage(url: art) { _ in Color.clear }
                 } else if let u = url, let img = links.entry(u).image {
                     Image(uiImage: img).resizable().scaledToFill()
                 } else {
@@ -517,4 +527,16 @@ private struct LinkRow: View {
         .buttonStyle(.plain)
         .task { links.load(url) }
     }
+}
+
+@Observable
+private final class StretchBox {
+    var value: CGFloat = 0
+}
+
+/// Reads `StretchBox` in its own body, so stretch changes invalidate only this subtree.
+private struct StretchReader<Content: View>: View {
+    let box: StretchBox
+    @ViewBuilder let content: (CGFloat) -> Content
+    var body: some View { content(box.value) }
 }

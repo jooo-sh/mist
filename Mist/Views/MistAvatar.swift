@@ -15,7 +15,8 @@ struct MistAvatar: View {
     private struct Face { let pts: [CGPoint]; let depth: Double; let shade: Double }
 
     var body: some View {
-        TimelineView(.animation(paused: paused)) { timeline in
+        // The idle spin is slow, so 30fps looks the same and halves the redraw cost.
+        TimelineView(.animation(minimumInterval: active ? nil : 1.0 / 30, paused: paused)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
             Canvas { ctx, canvasSize in
                 draw(in: &ctx, size: canvasSize, t: t)

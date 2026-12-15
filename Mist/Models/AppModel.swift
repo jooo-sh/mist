@@ -104,6 +104,7 @@ final class AppModel {
         characters.activeID = character.id
         notifications.clearDelivered(for: character.id)
         guard let chat = chat(for: character) else { return }
+        for c in chats.values { c.isActive = c === chat }
         for (_, conn) in connections where conn !== chat.connection { conn.stop() }
         chat.connection.start()
         if chat.connection.state == .connected, !chat.hasBootstrapped {

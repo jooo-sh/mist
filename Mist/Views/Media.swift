@@ -9,7 +9,7 @@ import SwiftUI
 final class LinkMetadataStore {
     static let shared = LinkMetadataStore()
 
-    struct Entry { var title: String?; var image: UIImage?; var loaded = false }
+    struct Entry { var title: String?; var image: UIImage?; var blurred: UIImage?; var loaded = false }
     private(set) var entries: [URL: Entry] = [:]
     private var inFlight: Set<URL> = []
 
@@ -28,6 +28,7 @@ final class LinkMetadataStore {
                     e.image = await withCheckedContinuation { c in
                         ip.loadObject(ofClass: UIImage.self) { obj, _ in c.resume(returning: obj as? UIImage) }
                     }
+                    if let image = e.image { e.blurred = await ImageCache.blurred(image) }
                 }
             }
             entries[url] = e
@@ -178,10 +179,15 @@ struct GenMedia: View {
         .background {
             ZStack {
                 Theme.bubble
-                artwork(art: art, image: meta?.image)
-                    .scaledToFill()
-                    .blur(radius: 40)
-                    .opacity(0.55)
+                // A small pre-blurred copy; a live 40pt blur here redrew on every scroll frame.
+                Group {
+                    if let art {
+                        CachedImage(url: art, blurred: true) { _ in Color.clear }
+                    } else if let blurred = meta?.blurred {
+                        Image(uiImage: blurred).resizable().scaledToFill()
+                    }
+                }
+                .opacity(0.55)
                 LinearGradient(colors: [.black.opacity(0.15), .black.opacity(0.45)], startPoint: .top, endPoint: .bottom)
             }
             .clipped()
@@ -196,9 +202,7 @@ struct GenMedia: View {
     @ViewBuilder
     private func artwork(art: URL?, image: UIImage?) -> some View {
         if let art {
-            AsyncImage(url: art) { phase in
-                if let img = phase.image { img.resizable().scaledToFill() } else { placeholder }
-            }
+            CachedImage(url: art) { _ in placeholder }
         } else if let image {
             Image(uiImage: image).resizable().scaledToFill()
         } else {

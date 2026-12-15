@@ -40,10 +40,20 @@ struct AssistantBubbleBody: View {
     var body: some View {
         // MarkdownUI drops the first block's top margin and the last block's bottom margin,
         // so the bubble padding alone sets the inset and must be symmetric.
-        Markdown(text)
-            .markdownTheme(Theme.markdown)
-            .padding(.horizontal, 14).padding(.vertical, 10)
-            .background(Theme.bubble, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        Group {
+            switch MarkdownCache.render(text) {
+            case .inline(let s):
+                Text(s)
+                    .foregroundStyle(.white)
+                    .lineSpacing(16 * 0.18)
+                    .tint(Theme.accent)
+            case .blocks(let content):
+                Markdown(content)
+                    .markdownTheme(Theme.markdown)
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(Theme.bubble, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 }
 
@@ -101,7 +111,7 @@ struct ReplyContent: View {
     var chat: GatewayChat?
 
     var body: some View {
-        ReplySegmentsView(segments: ReplySegmenter.split(text, baseID: partID ?? "live"), partID: partID, chat: chat)
+        ReplySegmentsView(segments: ReplySegmenter.cachedSplit(text, baseID: partID ?? "live"), partID: partID, chat: chat)
     }
 
     static func bareURL(_ t: String) -> URL? {
@@ -196,7 +206,8 @@ struct Reactable: ViewModifier {
             let mine = model.reactions.value(for: chat.reactionKey(partID))
             let badges = [theirs, mine].compactMap { $0 }
             let emoji: String? = badges.isEmpty ? nil : badges.joined()
-            let lifted = chat.reactionTarget?.partID == partID
+            // A per-bubble flag, so lifting one bubble doesn't redraw every other row.
+            let lifted = chat.lifts.flag(partID).isOn
             content
                 .opacity(lifted ? 0 : 1)
                 .anchorPreference(key: ReactionAnchorKey.self, value: .bounds) { lifted ? [partID: $0] : [:] }

@@ -58,6 +58,7 @@ struct ChatScreen: View {
             Button { model.showingContact = true } label: {
                 VStack(spacing: -6) {
                     CharacterAvatar(character: character, size: 56, active: chat.isRunning)
+                        .environment(\.pauseAvatarAnimation, model.drawerOpen || model.showingContact)
                     statusPill
                 }
             }

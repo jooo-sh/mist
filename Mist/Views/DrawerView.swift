@@ -41,7 +41,7 @@ struct DrawerView: View {
             CharacterRow(character: c, selected: c.id == model.characters.activeID) {
                 if c.id != model.characters.activeID { model.activate(c) }
                 Task { await model.chat(for: c)?.openMain() }
-                close()
+                closeAfterSwap()
             }
             .contextMenu {
                 Button("View contact", systemImage: "person.crop.circle") {
@@ -88,7 +88,7 @@ struct DrawerView: View {
             ForEach(rows) { row in
                 SessionRowView(row: row, selected: row.key == chat.selectedKey) {
                     Task { await chat.open(row.key) }
-                    close()
+                    closeAfterSwap()
                 }
             }
         } else {
@@ -127,6 +127,15 @@ struct DrawerView: View {
             .foregroundStyle(Theme.secondaryText)
             .padding(.horizontal, 18)
             .padding(.bottom, 6)
+    }
+
+    /// Lets the new chat render while the drawer is still open, then slides it shut, so the
+    /// rebuild doesn't land in the middle of the close animation.
+    private func closeAfterSwap() {
+        Task {
+            try? await Task.sleep(for: .milliseconds(50))
+            close()
+        }
     }
 
     private func close() {

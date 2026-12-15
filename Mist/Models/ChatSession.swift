@@ -86,7 +86,17 @@ final class GatewayChat {
     var statusLabel: String?
     var lastError: String?
     var optimisticUser: ChatMessage?
-    var reactionTarget: ReactionTarget?
+    var reactionTarget: ReactionTarget? {
+        didSet {
+            if oldValue?.partID != reactionTarget?.partID {
+                lifts.move(from: oldValue?.partID, to: reactionTarget?.partID)
+            }
+        }
+    }
+    /// Which bubble is lifted, observable per bubble (see `LiftFlags`).
+    @ObservationIgnored let lifts = LiftFlags()
+    /// Set by `AppModel` for the character on screen; background chats refresh their roster lazily.
+    @ObservationIgnored var isActive = false
     var commands: [SlashCommand] = []
 
     var isRunning: Bool { runId != nil || optimisticUser != nil || pendingFinal != nil }
@@ -250,7 +260,10 @@ final class GatewayChat {
             let h = try await connection.request("chat.history", ["sessionKey": .string(key), "limit": 80, "maxChars": 8000])
             // The user switched sessions while this was loading.
             guard !Task.isCancelled, key == selectedKey else { return }
-            var fresh = TranscriptParser.parse(h["messages"]?.array ?? [])
+            // Parsing a long transcript runs its regexes over every message; keep it off the main thread.
+            let rows = h["messages"]?.array ?? []
+            var fresh = await Task.detached(priority: .userInitiated) { TranscriptParser.parse(rows) }.value
+            guard !Task.isCancelled, key == selectedKey else { return }
             // Keep locally committed messages the server copy doesn't have yet, so a reply never
             // blinks out while history catches up.
             let recent = fresh.suffix(12).map(\.plainText)
@@ -270,7 +283,7 @@ final class GatewayChat {
                 streamingText = run["text"]?.string ?? ""
                 liveBubbles = ReplySegmenter.completedLive(streamingText)
                 lastRevealAt = liveBubbles.isEmpty ? nil : .now
-                statusLabel = "is working"
+                setStatus("is working")
             }
         } catch {
             guard !Task.isCancelled else { return }
@@ -302,7 +315,7 @@ final class GatewayChat {
         var parts: [MessagePart] = attachments.map { .image(id: $0.id.uuidString, caption: $0.fileName) }
         if !trimmed.isEmpty { parts.append(.text(id: "pending-text", trimmed)) }
         optimisticUser = ChatMessage(id: "pending-\(UUID())", role: .user, parts: parts, timestamp: .now)
-        statusLabel = "is thinking"
+        setStatus("is thinking")
 
         let att: [JSONValue] = attachments.map {
             ["type": .string($0.isImage ? "image" : "file"), "mimeType": .string($0.mimeType),
@@ -356,11 +369,13 @@ final class GatewayChat {
                 if let final = pendingFinal, final.runId != id {
                     commitPendingFinal(final, reload: false)
                 }
-                runId = id
+                // Every event carries the run id; only write it when it changes, so the screen
+                // isn't re-rendered for each event.
+                if runId != id { runId = id }
             }
             switch p["state"]?.string {
             case "status":
-                statusLabel = Self.phaseLabel(p["phase"]?.string)
+                setStatus(Self.phaseLabel(p["phase"]?.string))
             case "delta":
                 let full = (p["message"] != nil && p["message"] != .null) ? TranscriptParser.text(of: p["message"]) : nil
                 let next: String
@@ -371,7 +386,7 @@ final class GatewayChat {
                 // what's on screen instead of flashing back to the typing dots.
                 if next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !streamingText.isEmpty { break }
                 streamingText = next
-                statusLabel = "is typing"
+                setStatus("is typing")
                 scheduleReveal()
             case "final":
                 enqueueFinal(p["message"])
@@ -391,9 +406,14 @@ final class GatewayChat {
             guard matches(p) else { return }
             applyTool(p["data"] ?? .null)
         case "sessions.changed", "socket.drain":
+            // Every chat on this gateway hears these; skip changes to another agent's sessions.
+            if let k = p["sessionKey"]?.string ?? p["key"]?.string, let agent = effectiveAgentId,
+               k.hasPrefix("agent:"), !k.hasPrefix("agent:\(agent):") { return }
             rosterRefresh?.cancel()
+            // Background characters only need their drawer preview, so they refresh less eagerly.
+            let delay: Duration = isActive ? .milliseconds(600) : .seconds(4)
             rosterRefresh = Task {
-                try? await Task.sleep(for: .milliseconds(600))
+                try? await Task.sleep(for: delay)
                 guard !Task.isCancelled else { return }
                 await loadSessions()
             }
@@ -429,7 +449,12 @@ final class GatewayChat {
             let id = "local-\(final.runId ?? UUID().uuidString)"
             added.append(ChatMessage(id: id, role: .assistant, parts: [.text(id: "\(id)-0", final.text)], timestamp: final.timestamp))
         }
-        if !added.isEmpty { messages = TranscriptParser.clean(messages + added) }
+        if !added.isEmpty {
+            // Only the new rows (and the user message a `[[react:…]]` attaches to) need cleaning;
+            // the rest are already clean.
+            let tail = messages.lastIndex { $0.role == .user } ?? messages.endIndex
+            messages = Array(messages[..<tail]) + TranscriptParser.clean(Array(messages[tail...]) + added)
+        }
         clearLive()
         optimisticUser = nil
         if reload { Task { await reloadHistory() } }
@@ -455,7 +480,7 @@ final class GatewayChat {
                         let delay = Self.pacingDelay(for: target[self.liveBubbles.count])
                         let elapsed = ContinuousClock.now - last
                         if elapsed < delay {
-                            self.statusLabel = "is typing"
+                            self.setStatus("is typing")
                             try? await Task.sleep(for: delay - elapsed)
                             guard !Task.isCancelled else { return }
                         }
@@ -468,7 +493,7 @@ final class GatewayChat {
                     } else {
                         self.liveBubbles.append(currentTarget[self.liveBubbles.count])
                         self.lastRevealAt = .now
-                        self.statusLabel = "is typing"
+                        self.setStatus("is typing")
                         continue
                     }
                 }
@@ -518,7 +543,7 @@ final class GatewayChat {
         if let r = d["result"] ?? d["partialResult"] { call.result = TranscriptParser.resultText(r["content"] ?? r) }
         call.isError = d["isError"]?.bool ?? (phase == "error")
         if let i = liveTools.firstIndex(where: { $0.id == id }) { liveTools[i] = call } else { liveTools.append(call) }
-        statusLabel = "is working"
+        setStatus("is working")
     }
 
     private func clearLive() {
@@ -533,6 +558,10 @@ final class GatewayChat {
         statusLabel = nil
     }
 
+    private func setStatus(_ label: String?) {
+        if statusLabel != label { statusLabel = label }
+    }
+
     static func phaseLabel(_ phase: String?) -> String {
         switch phase {
         case "preparing_context": return "Gathering context"
@@ -541,5 +570,29 @@ final class GatewayChat {
         case "running_setup", "provisioning_environment": return "Setting up"
         default: return "is working"
         }
+    }
+}
+
+/// One observable flag per bubble for "lifted into the reaction picker". Bubbles read only their
+/// own flag, so a long-press redraws two bubbles instead of every row in the chat.
+@MainActor
+final class LiftFlags {
+    @Observable
+    final class Flag {
+        var isOn = false
+    }
+
+    private var flags: [String: Flag] = [:]
+
+    func flag(_ partID: String) -> Flag {
+        if let f = flags[partID] { return f }
+        let f = Flag()
+        flags[partID] = f
+        return f
+    }
+
+    func move(from old: String?, to new: String?) {
+        if let old { flags[old]?.isOn = false }
+        if let new { flag(new).isOn = true }
     }
 }
