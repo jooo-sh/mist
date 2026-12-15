@@ -79,7 +79,7 @@ This is a monorepo: the iOS app sits at the root, and the gateway-side pieces li
 source, so a plugin is mirrored to its own repo with its history:
 
 ```sh
-scripts/sync-package.sh plugins/mist-push git@github.com:<owner>/mist-push.git
+scripts/sync-package.sh plugins/mist-push git@github.com:jooo-sh/mist-push.git
 ```
 
 Without a remote, the script writes the split history to a local `split/<name>` branch instead.

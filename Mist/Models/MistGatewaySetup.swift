@@ -136,7 +136,7 @@ enum AppSkill {
 @MainActor
 enum MistPushPlugin {
     static let id = "mist-push"
-    static let installRequest: JSONValue = ["source": "git", "spec": "git:github.com/OWNER/mist-push"]
+    static let installRequest: JSONValue = ["source": "git", "spec": "git:github.com/jooo-sh/mist-push"]
 
     enum Status { case unknown, missing, disabled, ready }
 

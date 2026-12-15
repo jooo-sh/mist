@@ -2,7 +2,7 @@
 # Mirrors one folder of this repo to its own repository, keeping that folder's commit history,
 # so a package (like plugins/mist-push) can live here and still be installed from its own repo.
 #
-#   scripts/sync-package.sh plugins/mist-push git@github.com:<owner>/mist-push.git
+#   scripts/sync-package.sh plugins/mist-push git@github.com:jooo-sh/mist-push.git
 #   scripts/sync-package.sh plugins/mist-push          # no remote: writes branch split/mist-push here
 #
 # Only committed history is mirrored. The split is deterministic, so each run fast-forwards the
