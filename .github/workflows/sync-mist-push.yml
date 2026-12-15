@@ -1,0 +1,34 @@
+# Mirrors plugins/mist-push, with its history, to jooo-sh/mist-push whenever it changes on main.
+# Gateways install the plugin from that repo, because they only install plugins from remote sources.
+# Pushes with the MIST_PUSH_DEPLOY_KEY secret: a deploy key with write access to jooo-sh/mist-push.
+name: Sync mist-push
+
+on:
+  push:
+    branches: [main]
+    paths: ['plugins/mist-push/**']
+  workflow_dispatch:
+
+concurrency:
+  group: sync-mist-push
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The split needs the folder's whole history.
+          fetch-depth: 0
+
+      - name: Push to jooo-sh/mist-push
+        env:
+          DEPLOY_KEY: ${{ secrets.MIST_PUSH_DEPLOY_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/mist_push
+          chmod 600 ~/.ssh/mist_push
+          ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/mist_push -o IdentitiesOnly=yes"
+          scripts/sync-package.sh plugins/mist-push git@github.com:jooo-sh/mist-push.git

@@ -83,4 +83,6 @@ scripts/sync-package.sh plugins/mist-push git@github.com:jooo-sh/mist-push.git
 ```
 
 Without a remote, the script writes the split history to a local `split/<name>` branch instead.
-Make changes here, not in the mirror; the next sync carries them over.
+Make changes here, not in the mirror; the next sync carries them over. CI does this for
+`plugins/mist-push` on every push to `main` that touches it
+(`.github/workflows/sync-mist-push.yml`, using the `MIST_PUSH_DEPLOY_KEY` deploy key secret).
