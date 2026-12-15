@@ -6,17 +6,18 @@ description: Reply in the Mist iPhone app with native components (tickers, chart
 # Mist iPhone app
 
 Messages that start with `[via mist app]` come from the user's Mist app. Your conversation may
-also be shared with other channels (Telegram, Discord, the web UI), so this only applies to
-replies to messages with that tag. Never send components anywhere else.
+also be shared with other channels (chat apps, the web UI), so this only applies to replies to
+messages with that tag. Never send components anywhere else.
 
 ## How your reply shows up
 
 - Each paragraph (separated by a blank line) is its own chat bubble. Keep bubbles short.
 - `[[react:😂]]` anywhere in your reply puts that reaction on the user's message.
 - `[[tts:text]]spoken words here[[/tts:text]]` renders as a native playable voice message bubble
-  with an interactive waveform, speed control, and expandable transcript (and also delivers as a
-  voice note on Telegram). Send it on its own (put everything you want to say inside the voice
-  note) since OpenClaw stores tagged TTS turns as audio-only in history.
+  with an interactive waveform, speed control, and expandable transcript (and as a voice note on
+  channels that support them). It needs text-to-speech set up on the gateway. Send it on its own
+  (put everything you want to say inside the voice note) since OpenClaw stores tagged TTS turns
+  as audio-only in history.
 - A bare link on its own line becomes a rich preview card. Spotify, Apple Music, YouTube and
   SoundCloud links become playable media cards.
 - Tool calls and thinking are hidden; the user only sees your messages.
@@ -67,7 +68,7 @@ strict: double quotes, no comments, no trailing commas.
 
 - `voice`: `text` (spoken text synthesized via the gateway's TTS), optional `caption`, optional
   `url` (direct audio URL), optional `duration` (seconds). Prefer `[[tts:text]]...[[/tts:text]]`
-  when a conversation may also be read on Telegram.
+  when the conversation may also be read on another channel.
 - `song` / `album` / `podcast` / `video`: `url` (Spotify, Apple Music, YouTube…), `title`,
   `artist`, `album`, `artwork` (image URL), `preview` (direct audio URL that plays in place).
   The app fetches the title and artwork from the link when you leave them out, so

@@ -16,11 +16,54 @@ struct ToolCall: Identifiable, Equatable {
     }
 }
 
+/// Where a chat image comes from: a gateway media ref or URL from history, or a copy kept on
+/// this device for an image the user just sent (until history returns the server's copy).
+struct ImageRef: Equatable {
+    var caption: String
+    /// `media://inbound/…`, a gateway path (`/api/chat/media/…`) or an absolute URL.
+    var source: String?
+    var localID: UUID?
+    var width: Double?
+    var height: Double?
+    var sizeBytes: Int?
+
+    var aspectRatio: CGFloat? {
+        guard let width, let height, width > 0, height > 0 else { return nil }
+        return CGFloat(width / height)
+    }
+
+    /// Image entries from `__openclaw.media` (attachments the gateway stored for a message).
+    static func fromMedia(_ v: JSONValue?) -> [ImageRef] {
+        (v?.array ?? []).compactMap { m in
+            let type = m["contentType"]?.string ?? m["mimeType"]?.string ?? ""
+            guard m["kind"]?.string == "image" || type.hasPrefix("image/"),
+                  let url = m["url"]?.string ?? m["path"]?.string, !url.isEmpty else { return nil }
+            return ImageRef(caption: m["fileName"]?.string ?? "Image", source: url,
+                            width: m["width"]?.double, height: m["height"]?.double, sizeBytes: m["sizeBytes"]?.int)
+        }
+    }
+
+    /// An `image` content block. Blocks without a URL borrow the next stored media entry.
+    static func fromBlock(_ b: JSONValue, media: inout [ImageRef]) -> ImageRef {
+        var ref = ImageRef(caption: b["alt"]?.string ?? b["fileName"]?.string ?? "Image",
+                           source: b["url"]?.string ?? b["openUrl"]?.string,
+                           width: b["width"]?.double, height: b["height"]?.double, sizeBytes: b["sizeBytes"]?.int)
+        if ref.source == nil, !media.isEmpty {
+            let m = media.removeFirst()
+            ref.source = m.source
+            ref.width = ref.width ?? m.width
+            ref.height = ref.height ?? m.height
+            ref.sizeBytes = ref.sizeBytes ?? m.sizeBytes
+        }
+        return ref
+    }
+}
+
 enum MessagePart: Identifiable, Equatable {
     case text(id: String, String)
     case thinking(id: String, String)
     case tool(ToolCall)
-    case image(id: String, caption: String)
+    case image(id: String, ImageRef)
     case audio(id: String, url: String, fileName: String?, transcript: String?)
 
     var id: String {
@@ -67,6 +110,7 @@ enum TranscriptParser {
             let runId = row["__openclaw"]?["runId"]?.string
             let spoken = spokenText(of: row)
             var parts: [MessagePart] = []
+            var media = ImageRef.fromMedia(row["__openclaw"]?["media"])
 
             let blocks: [JSONValue]
             if let s = row["content"]?.string { blocks = [["type": "text", "text": .string(s)]] }
@@ -98,7 +142,7 @@ enum TranscriptParser {
                         t.result = text; t.isError = isError; parts[p] = .tool(t)
                     }
                 case "image":
-                    parts.append(.image(id: pid, caption: b["alt"]?.string ?? b["fileName"]?.string ?? "Image"))
+                    parts.append(.image(id: pid, .fromBlock(b, media: &media)))
                 case "audio":
                     if let url = b["url"]?.string ?? b["openUrl"]?.string, !url.isEmpty {
                         parts.append(.audio(
@@ -112,6 +156,12 @@ enum TranscriptParser {
                 }
             }
             if spoken != nil { parts = voiceFirst(parts) }
+            // Attachments the gateway stored beside the text (how sent photos come back), shown
+            // above the message like a captioned photo.
+            let hasImageBlock = parts.contains { if case .image = $0 { true } else { false } }
+            if !media.isEmpty, !hasImageBlock {
+                parts = media.enumerated().map { .image(id: "\(rowId)-media-\($0.offset)", $0.element) } + parts
+            }
 
             if rawRole == "toolResult" || rawRole == "tool" {
                 // Standalone tool result rows: attach and skip.
@@ -147,7 +197,11 @@ enum TranscriptParser {
                 guard case .text(let id, let t) = out[i].parts[p] else { continue }
                 switch out[i].role {
                 case .user:
-                    out[i].parts[p] = .text(id: id, MessageText.stripVia(t))
+                    var text = MessageText.stripVia(t)
+                    // The gateway's stand-in text for a photo sent without a caption.
+                    if text.trimmingCharacters(in: .whitespacesAndNewlines) == "[Image attachment]",
+                       out[i].parts.contains(where: { if case .image = $0 { true } else { false } }) { text = "" }
+                    out[i].parts[p] = .text(id: id, text)
                 case .assistant:
                     let (text, reaction) = MessageText.cleanAssistant(t)
                     if let reaction, let u = lastUser { out[u].agentReaction = reaction }
@@ -224,6 +278,7 @@ enum TranscriptParser {
             return trimmed.isEmpty ? [] : [.text(id: "\(baseID)-0", s)]
         }
         var out: [MessagePart] = []
+        var media = ImageRef.fromMedia(message["__openclaw"]?["media"])
         for (i, b) in (message["content"]?.array ?? []).enumerated() {
             let pid = "\(baseID)-\(i)"
             switch b["type"]?.string {
@@ -232,7 +287,7 @@ enum TranscriptParser {
                     out.append(.text(id: pid, t))
                 }
             case "image":
-                out.append(.image(id: pid, caption: b["alt"]?.string ?? b["fileName"]?.string ?? "Image"))
+                out.append(.image(id: pid, .fromBlock(b, media: &media)))
             case "audio":
                 if let url = b["url"]?.string ?? b["openUrl"]?.string, !url.isEmpty {
                     out.append(.audio(

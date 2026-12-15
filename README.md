@@ -18,11 +18,15 @@ components: charts, tickers, polls, songs, maps, checklists and more.
    avatars (see the README inside it).
 4. `xcodegen generate`, then open `Mist.xcodeproj` and run.
 
-In the app, add a gateway with its URL (for example a Tailscale Serve URL) and gateway token.
-If the gateway asks, approve the device on the host with `openclaw devices approve <requestId>`
-(the app shows the exact command). Mist then lists the gateway's agents: pick the ones you want
-and give each a photo, name, bio and color. Their OpenClaw identity name and avatar are used as
-defaults. Add more later from **Add agents** in the drawer.
+In the app, add a gateway with its URL (any address your phone can reach, such as a Tailscale
+Serve URL) and gateway token. If the gateway asks, approve the device on the host with
+`openclaw devices approve <requestId>` (the app shows the exact command). Mist then lists the
+gateway's agents: pick the ones you want and give each a photo, name, bio and color. Their
+OpenClaw identity name and avatar are used as defaults. Add more later from **Add agents** in
+the drawer.
+
+Nothing has to be installed on the gateway by hand. After you add agents, **Mist features**
+offers to install Mist's skill on them (also in the gateway's settings and on a contact's page).
 
 ## Connectors
 
@@ -37,19 +41,25 @@ Changes need `operator.admin`. The first time, tap **Request admin access** and 
 
 ## Native components
 
-Install the skill in `agent/mist-app/` on your OpenClaw host so agents know the component format:
+Agents learn the component format from the `mist-app` skill (`agent/mist-app/SKILL.md`), which
+ships inside the app. **Mist features** uploads it to each agent's workspace with
+`skills.upload.*` and `skills.install`. That needs admin access (Mist asks for it) and briefly
+turns on `skills.install.allowUploadedArchives`, which Mist turns back off afterwards.
 
-```sh
-scp -r agent/mist-app <host>:~/.openclaw/skills/
-```
-
-The app adds a `[via mist app]` tag to the messages it sends (slash commands are left
-untagged), and the skill tells agents to use components only in replies to tagged messages.
-So channels that share the same conversation, such as Telegram, never receive raw component
-JSON.
+Once an agent has the skill, the app adds a `[via mist app]` tag to the messages it sends
+(slash commands are left untagged), and the skill tells agents to use components only in
+replies to tagged messages. So other channels that share the same conversation never receive
+raw component JSON. Agents without the skill get plain, untagged messages.
 
 Debug builds launched with `-componentGallery` render every component type from local
 sample data.
+
+## Notifications while Mist is closed
+
+Sideloaded builds can't use Apple push. Mist either stays connected in the background, or
+hands replies to the free [Bark](https://bark.day.app) app through the `mist-push` gateway
+plugin (`agent/mist-push/`, published as its own repo because gateways only install plugins
+from remote sources). **Mist features** installs and enables the plugin for you.
 
 ## Layout
 
@@ -58,6 +68,7 @@ sample data.
 | `Mist/Models` | Gateways, characters, chat state, transcript parsing |
 | `Mist/Net` | Gateway WebSocket protocol and device identity |
 | `Mist/Views` | Chat UI, contact pages, components (`GenUI.swift`, `Media.swift`), slash commands |
-| `agent/mist-app` | OpenClaw skill describing the component format |
+| `agent/mist-app` | OpenClaw skill describing the component format (bundled into the app) |
+| `agent/mist-push` | OpenClaw plugin for Bark notifications (mirrored to its own repo) |
 | `Config/` | Build settings; `Local.xcconfig` is per machine and gitignored |
 | `Personal/` | Your own seed characters and photos (gitignored) |

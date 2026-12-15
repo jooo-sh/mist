@@ -25,6 +25,9 @@ targets:
       Release: Config/Base.xcconfig
     sources:
       - path: Mist
+      # The mist-app skill; Mist installs it on agents from Mist setup.
+      - path: agent/mist-app/SKILL.md
+        buildPhase: resources
       # Your own seed characters and photos (gitignored). See Personal.example/.
       - path: Personal
         optional: true

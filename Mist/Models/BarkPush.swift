@@ -3,7 +3,7 @@ import UIKit
 
 /// Optional push notifications through the Bark app (https://bark.day.app), for sideloaded
 /// builds that can't use Apple push. Each gateway runs the `mist-push` plugin
-/// (`agent/mist-push/`): Mist registers this phone's Bark key, an encryption key and its
+/// (`agent/mist-push/`, installed from Mist setup): Mist registers this phone's Bark key, an encryption key and its
 /// characters there, and reports whether Mist is open, so the gateway only sends replies to
 /// Bark while Mist is closed. Pushes are encrypted, so Bark's server can't read them.
 @MainActor
@@ -27,6 +27,8 @@ final class BarkPush {
     /// AES-256-CBC key the user pastes into Bark's encryption settings.
     let encryptionKey: String
     private(set) var status: Status = .off
+    /// Gateways that answered without the `mist-push` plugin, so settings can offer to install it.
+    private(set) var missingPlugin: [UUID] = []
 
     /// Whether Bark is delivering background notifications, so Mist shouldn't post its own.
     var isDelivering: Bool {
@@ -107,6 +109,8 @@ final class BarkPush {
         status = .connecting
         var ok = 0
         var lastError: String?
+        var missing: [UUID] = []
+        defer { missingPlugin = missing }
         for p in gateways {
             guard let base = p.httpBaseURL else { continue }
             let characters: [[String: Any]] = model.characters.characters
@@ -135,6 +139,7 @@ final class BarkPush {
                 _ = try await post(p, "register", body)
                 ok += 1
             } catch {
+                if (error as? PushError)?.missingPlugin == true { missing.append(p.id) }
                 lastError = "\(p.name): \(error.localizedDescription)"
             }
         }
@@ -194,6 +199,7 @@ final class BarkPush {
 
     private struct PushError: LocalizedError {
         let errorDescription: String?
+        var missingPlugin = false
     }
 
     private func post(_ profile: GatewayProfile, _ path: String, _ body: [String: Any]) async throws -> Data {
@@ -211,7 +217,7 @@ final class BarkPush {
         if let message = json?["error"] as? String { throw PushError(errorDescription: message) }
         if code == 401 || code == 403 { throw PushError(errorDescription: "The gateway refused the token") }
         // Anything else (the gateway's web page, a bare 404) means the plugin isn't there.
-        throw PushError(errorDescription: "The mist-push plugin isn't installed on this gateway")
+        throw PushError(errorDescription: "Mist push isn't installed on this gateway", missingPlugin: true)
     }
 
     private static func randomString(_ n: Int) -> String {

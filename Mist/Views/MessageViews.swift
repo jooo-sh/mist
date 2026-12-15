@@ -65,18 +65,17 @@ struct UserBubble: View {
     var chat: GatewayChat?
     var body: some View {
         let lastText = message.parts.last { if case .text = $0 { true } else { false } }?.id
+        let images = message.parts.compactMap { p -> (id: String, ref: ImageRef)? in
+            if case .image(let id, let ref) = p { (id, ref) } else { nil }
+        }
         VStack(alignment: .trailing, spacing: 4) {
+            if !images.isEmpty { ChatImageGroup(images: images) }
             ForEach(message.parts) { part in
                 switch part {
                 case .text(let id, let t):
                     UserBubbleBody(text: t)
                         .reactable(chat: chat, partID: id, text: t, isUser: true,
                                    theirs: id == lastText ? message.agentReaction : nil)
-                case .image(_, let caption):
-                    Label(caption, systemImage: "photo")
-                        .font(.footnote)
-                        .padding(.horizontal, 12).padding(.vertical, 8)
-                        .background(Theme.bubble, in: Capsule())
                 default: EmptyView()
                 }
             }
@@ -96,8 +95,9 @@ struct AssistantTurn: View {
                 switch part {
                 case .text(let id, let t):
                     ReplyContent(text: t, partID: id, chat: chat)
-                case .image(_, let caption):
-                    Label(caption, systemImage: "photo").font(.footnote).foregroundStyle(Theme.secondaryText)
+                case .image(let id, let ref):
+                    ChatImageGroup(images: [(id, ref)])
+                        .padding(.vertical, 2)
                 case .audio(_, let url, _, let transcript):
                     VoiceNoteBubble(payload: VoiceNotePayload(text: transcript, gatewayPath: url))
                         .padding(.trailing, 40)

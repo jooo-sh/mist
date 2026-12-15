@@ -701,7 +701,7 @@ private struct RemoteIcon<Placeholder: View>: View {
 
 /// Installing needs `operator.admin`. Files the scope upgrade over the live connection and waits
 /// for someone to approve it on the host.
-private struct AdminAccessSheet: View {
+struct AdminAccessSheet: View {
     let connection: GatewayConnection
     let gatewayName: String
     private var dismiss = SheetDismiss()

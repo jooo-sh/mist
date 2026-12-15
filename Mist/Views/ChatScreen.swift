@@ -5,6 +5,7 @@ struct ChatScreen: View {
     let chat: GatewayChat
     let character: Character
     @State private var commandPick: CommandPick?
+    @State private var viewerImage: ImageViewerItem?
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -17,7 +18,17 @@ struct ChatScreen: View {
                 }
 
             header
+
+            if let item = viewerImage {
+                ImageViewer(item: item) { withAnimation(.easeOut(duration: 0.2)) { viewerImage = nil } }
+                    .transition(.opacity)
+                    .zIndex(10)
+            }
         }
+        .environment(\.openChatImage, OpenChatImageAction { image, caption in
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            withAnimation(.easeOut(duration: 0.2)) { viewerImage = ImageViewerItem(image: image, caption: caption) }
+        })
         // Presented here, not in the composer, so the Mac panel covers the whole chat.
         .appSheet(item: $commandPick) { pick in
             CommandBrowser(commands: chat.commands, onPick: pick.onPick)

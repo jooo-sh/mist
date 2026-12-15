@@ -261,11 +261,7 @@ final class ConnectorStore {
     /// Merges a partial config. Objects merge, `null` deletes. Guarded by the current hash so a
     /// concurrent edit on the host isn't overwritten.
     func patchConfig(_ patch: JSONValue, note: String) async throws {
-        let snap = try await connection.request("config.get", [:])
-        let raw = String(decoding: try JSONEncoder().encode(patch), as: UTF8.self)
-        var params: [String: JSONValue] = ["raw": .string(raw), "note": .string(note)]
-        if let hash = snap["hash"]?.string { params["baseHash"] = .string(hash) }
-        _ = try await connection.request("config.patch", .object(params), timeout: .seconds(90))
+        try await GatewayConfig.patch(patch, note: note, on: connection)
     }
 
     /// Nested object for a key path, e.g. ["plugins","entries","brave","config"] + value.

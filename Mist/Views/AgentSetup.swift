@@ -184,7 +184,19 @@ struct AgentSetupView: View {
 
     private func finish() {
         model.addCharacters(drafts.map { ($0.character, $0.photo) })
-        dismiss()
+        let ids = drafts.map(\.agent.id)
+        Task {
+            // Offer Mist's skill next for agents that don't have it yet.
+            if let connection, connection.state == .connected {
+                for id in ids {
+                    if await AppSkill.status(on: connection, agentId: id) == .missing {
+                        model.pendingMistSetup = gatewayID
+                        break
+                    }
+                }
+            }
+            dismiss()
+        }
     }
 }
 

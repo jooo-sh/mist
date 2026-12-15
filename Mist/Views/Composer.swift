@@ -14,11 +14,7 @@ struct Composer: View {
     @State private var showFiles = false
     @State private var showCamera = false
     @State private var showAttach = false
-    #if targetEnvironment(macCatalyst)
-    @State private var macFocused = false
-    #else
-    @FocusState private var focused: Bool
-    #endif
+    @State private var focused = false
 
     private var canSend: Bool {
         chat.connection.state == .connected &&
@@ -44,7 +40,6 @@ struct Composer: View {
                 }
                 .buttonStyle(.plain)
 
-                #if targetEnvironment(macCatalyst)
                 ZStack(alignment: .leading) {
                     if text.isEmpty {
                         Text("Message")
@@ -52,19 +47,11 @@ struct Composer: View {
                             .foregroundStyle(Color(uiColor: .placeholderText))
                             .allowsHitTesting(false)
                     }
-                    MacComposerTextView(text: $text, isFocused: $macFocused) {
+                    ComposerTextView(text: $text, isFocused: $focused, onPasteImages: addPastedImages) {
                         if canSend { send() }
                     }
                 }
                 .padding(.vertical, 9)
-                #else
-                TextField("Message", text: $text, axis: .vertical)
-                    .lineLimit(1...6)
-                    .font(.system(size: 16))
-                    .textFieldStyle(.plain)
-                    .focused($focused)
-                    .padding(.vertical, 9)
-                #endif
 
                 sendButton
             }
@@ -88,11 +75,7 @@ struct Composer: View {
                 browseCommands { c in
                     if c.acceptsArgs || !c.args.isEmpty {
                         text = c.trigger + " "
-                        #if targetEnvironment(macCatalyst)
-                        macFocused = true
-                        #else
                         focused = true
-                        #endif
                     } else {
                         Task { await chat.send(c.trigger, attachments: []) }
                     }
@@ -196,6 +179,18 @@ struct Composer: View {
         photoItems = []
     }
 
+    /// Images pasted into the message field (Cmd+V on Mac, Paste from the edit menu on iPhone).
+    private func addPastedImages(_ images: [UIImage]) {
+        Task {
+            let encoded = await Task.detached(priority: .userInitiated) {
+                images.compactMap { img in
+                    img.jpegData(compressionQuality: 0.85).map { PendingAttachment(fileName: "Image.jpg", mimeType: "image/jpeg", data: $0) }
+                }
+            }.value
+            attachments.append(contentsOf: encoded)
+        }
+    }
+
     private func loadFiles(_ urls: [URL]) {
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()
@@ -232,19 +227,27 @@ struct CameraPicker: UIViewControllerRepresentable {
     }
 }
 
-#if targetEnvironment(macCatalyst)
-/// Multiline composer field for Mac Catalyst where Return sends immediately and
-/// Shift+Return inserts a newline.
-private struct MacComposerTextView: UIViewRepresentable {
+/// Multiline composer field that also accepts pasted images. On Mac Catalyst, Return sends
+/// immediately and Shift+Return inserts a newline; on iPhone, Return inserts a newline.
+private struct ComposerTextView: UIViewRepresentable {
     @Binding var text: String
     @Binding var isFocused: Bool
     var maxLines: Int = 6
+    var onPasteImages: ([UIImage]) -> Void
     var onSend: () -> Void
+
+    #if targetEnvironment(macCatalyst)
+    static let returnSends = true
+    #else
+    static let returnSends = false
+    #endif
 
     final class ComposerUITextView: UITextView {
         var onSend: (() -> Void)?
+        var onPasteImages: (([UIImage]) -> Void)?
 
         override var keyCommands: [UIKeyCommand]? {
+            guard ComposerTextView.returnSends else { return super.keyCommands }
             let sendReturn = UIKeyCommand(input: "\r", modifierFlags: [], action: #selector(handleReturn))
             sendReturn.wantsPriorityOverSystemBehavior = true
             let newlineReturn = UIKeyCommand(input: "\r", modifierFlags: .shift, action: #selector(handleShiftReturn))
@@ -260,7 +263,21 @@ private struct MacComposerTextView: UIViewRepresentable {
             if action == #selector(handleReturn) || action == #selector(handleShiftReturn) {
                 return isFirstResponder && markedTextRange == nil
             }
+            // `hasImages` doesn't read the pasteboard contents, so it doesn't trigger the paste prompt.
+            if action == #selector(paste(_:)), UIPasteboard.general.hasImages {
+                return true
+            }
             return super.canPerformAction(action, withSender: sender)
+        }
+
+        override func paste(_ sender: Any?) {
+            // Images win over text: a copied web image also carries its URL as a string.
+            let board = UIPasteboard.general
+            if board.hasImages, let images = board.images, !images.isEmpty {
+                onPasteImages?(images)
+                return
+            }
+            super.paste(sender)
         }
 
         @objc private func handleReturn() {
@@ -286,6 +303,7 @@ private struct MacComposerTextView: UIViewRepresentable {
         let tv = ComposerUITextView()
         tv.delegate = context.coordinator
         tv.onSend = onSend
+        tv.onPasteImages = onPasteImages
         tv.font = .systemFont(ofSize: 16)
         tv.textColor = .label
         tv.backgroundColor = .clear
@@ -304,6 +322,7 @@ private struct MacComposerTextView: UIViewRepresentable {
     func updateUIView(_ uiView: ComposerUITextView, context: Context) {
         context.coordinator.parent = self
         uiView.onSend = onSend
+        uiView.onPasteImages = onPasteImages
 
         if uiView.text != text {
             uiView.text = text
@@ -333,10 +352,11 @@ private struct MacComposerTextView: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
-        var parent: MacComposerTextView
-        init(_ parent: MacComposerTextView) { self.parent = parent }
+        var parent: ComposerTextView
+        init(_ parent: ComposerTextView) { self.parent = parent }
 
         private static func isShiftOrOptionHeld() -> Bool {
+            #if targetEnvironment(macCatalyst)
             guard let cls: AnyClass = NSClassFromString("NSEvent") else { return false }
             let sel = NSSelectorFromString("modifierFlags")
             guard let method = class_getClassMethod(cls, sel) else { return false }
@@ -345,10 +365,13 @@ private struct MacComposerTextView: UIViewRepresentable {
             let flags = fn(cls, sel)
             // NSEventModifierFlagShift (1 << 17) | NSEventModifierFlagOption (1 << 19)
             return (flags & ((1 << 17) | (1 << 19))) != 0
+            #else
+            return false
+            #endif
         }
 
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-            if text == "\n", textView.markedTextRange == nil, !Self.isShiftOrOptionHeld() {
+            if ComposerTextView.returnSends, text == "\n", textView.markedTextRange == nil, !Self.isShiftOrOptionHeld() {
                 parent.onSend()
                 return false
             }
@@ -371,4 +394,3 @@ private struct MacComposerTextView: UIViewRepresentable {
         }
     }
 }
-#endif

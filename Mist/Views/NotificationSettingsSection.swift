@@ -96,6 +96,13 @@ struct NotificationSettingsSection: View {
 
     @ViewBuilder private var barkRows: some View {
         KitRow("Bark", icon: "bell.and.waves.left.and.right", subtitle: barkStatus)
+        ForEach(bark.missingPlugin, id: \.self) { id in
+            let name = model.store.profiles.first { $0.id == id }?.name ?? "gateway"
+            KitRow("Install Mist push on \(name)", icon: "arrow.down.circle", subtitle: "Needed for Bark", chevron: true) {
+                model.pendingMistSetup = id
+                model.showingSettings = false
+            }
+        }
         HStack(spacing: 0) {
             KitTextField(bark.key.isEmpty ? "https://api.day.app/your-key" : "Key saved · paste to change",
                          text: $barkKeyInput, monospaced: true)

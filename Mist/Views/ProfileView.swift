@@ -14,6 +14,7 @@ struct ProfileView: View {
     @State private var tab: LibraryTab = .media
     @State private var confirmDelete = false
     @State private var showingMore = false
+    @State private var settingUp = false
     @Namespace private var tabPill
 
     enum LibraryTab: String, CaseIterable { case media = "Media", components = "Components", links = "Links" }
@@ -88,6 +89,9 @@ struct ProfileView: View {
             dismiss()
         }
         .appSheet(item: $editing) { ContactEditor(character: $0).environment(model) }
+        .appSheet(isPresented: $settingUp) {
+            if let id = character?.gatewayID { MistSetupView(gatewayID: id).environment(model) }
+        }
     }
 
     // MARK: Hero
@@ -241,6 +245,13 @@ struct ProfileView: View {
                 row("sparkles", "Model", chat?.mainSession?.modelName ?? "—")
                 divider
                 row("server.rack", "Gateway", model.profile(for: c)?.name ?? "None")
+                if chat?.appSkill == .missing, c.gatewayID != nil {
+                    divider
+                    Button { settingUp = true } label: {
+                        row("sparkles", "Rich replies", "Off · Set up", chevron: true)
+                    }
+                    .buttonStyle(.plain)
+                }
                 if let chat, !chat.otherSessions.isEmpty {
                     divider
                     Button {

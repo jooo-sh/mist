@@ -46,13 +46,27 @@ struct PendingAttachment: Identifiable, Equatable {
     /// A small preview made once. Decoding the full photo here on every composer redraw
     /// (each keystroke) cost a full-resolution decode per attachment.
     let thumbnail: UIImage?
+    /// Pixel size of an image attachment, so its chat bubble has the right shape at once.
+    let pixelSize: CGSize?
     var isImage: Bool { mimeType.hasPrefix("image/") }
 
     init(fileName: String, mimeType: String, data: Data) {
         self.fileName = fileName
         self.mimeType = mimeType
         self.data = data
-        thumbnail = mimeType.hasPrefix("image/") ? Self.downsample(data, maxPixels: 192) : nil
+        let image = mimeType.hasPrefix("image/")
+        thumbnail = image ? Self.downsample(data, maxPixels: 192) : nil
+        pixelSize = image ? Self.pixelSize(data) : nil
+    }
+
+    private static func pixelSize(_ data: Data) -> CGSize? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let w = props[kCGImagePropertyPixelWidth] as? Double, let h = props[kCGImagePropertyPixelHeight] as? Double
+        else { return nil }
+        // EXIF orientations 5-8 are rotated a quarter turn.
+        let rotated = ((props[kCGImagePropertyOrientation] as? Int) ?? 1) >= 5
+        return rotated ? CGSize(width: h, height: w) : CGSize(width: w, height: h)
     }
 
     static func == (a: Self, b: Self) -> Bool { a.id == b.id }
@@ -123,6 +137,9 @@ final class GatewayChat {
     /// Set by `AppModel` for the character on screen; background chats refresh their roster lazily.
     @ObservationIgnored var isActive = false
     var commands: [SlashCommand] = []
+    /// Whether the agent has the `mist-app` skill. Messages only carry the `[via mist app]` tag
+    /// when it does; without the skill the tag would just be noise in the agent's prompt.
+    var appSkill: AppSkill.Status = .unknown
 
     var isRunning: Bool { runId != nil || optimisticUser != nil || pendingFinal != nil }
 
@@ -146,6 +163,7 @@ final class GatewayChat {
         self.connection = connection
         self.characterID = characterID
         self.agentId = agentId
+        if let agentId { appSkill = AppSkill.cachedStatus(gatewayID: connection.profile.id, agentId: agentId) }
         listenerIds.append(connection.onEvent { [weak self] name, payload in self?.handle(name, payload) })
         listenerIds.append(connection.onConnected { [weak self] in self?.scheduleBootstrap() })
     }
@@ -205,6 +223,14 @@ final class GatewayChat {
             hasBootstrapped = true
         }
         await loadCommands()
+        await refreshAppSkill()
+    }
+
+    func refreshAppSkill() async {
+        guard let agent = effectiveAgentId else { return }
+        if appSkill == .unknown { appSkill = AppSkill.cachedStatus(gatewayID: connection.profile.id, agentId: agent) }
+        let s = await AppSkill.status(on: connection, agentId: agent)
+        if s != appSkill { appSkill = s }
     }
 
     func loadCommands() async {
@@ -348,7 +374,14 @@ final class GatewayChat {
             }
         }
 
-        var parts: [MessagePart] = attachments.map { .image(id: $0.id.uuidString, caption: $0.fileName) }
+        var parts: [MessagePart] = attachments.map { a in
+            guard a.isImage else { return .text(id: "pending-file-\(a.id)", "📎 \(a.fileName)") }
+            SentImages.shared.add(a)
+            return .image(id: a.id.uuidString, ImageRef(caption: a.fileName, localID: a.id,
+                                                         width: a.pixelSize.map { Double($0.width) },
+                                                         height: a.pixelSize.map { Double($0.height) },
+                                                         sizeBytes: a.data.count))
+        }
         if !trimmed.isEmpty { parts.append(.text(id: "pending-text", trimmed)) }
         optimisticUser = ChatMessage(id: "pending-\(UUID())", role: .user, parts: parts, timestamp: .now)
         setStatus("is thinking")
@@ -358,9 +391,11 @@ final class GatewayChat {
              "fileName": .string($0.fileName), "content": .string($0.data.base64EncodedString()),
              "sizeBytes": .number(Double($0.data.count))]
         }
+        // Commands go through untagged so the gateway still parses them.
+        let tagged = appSkill.isPresent && !trimmed.hasPrefix("/")
         var params: [String: JSONValue] = [
-            "sessionKey": .string(key), // Commands go through untagged so the gateway still parses them.
-            "message": .string(trimmed.hasPrefix("/") ? trimmed : "\(MessageText.viaTag) \(trimmed)"),
+            "sessionKey": .string(key),
+            "message": .string(tagged ? "\(MessageText.viaTag) \(trimmed)" : trimmed),
             "idempotencyKey": .string(UUID().uuidString),
         ]
         if !att.isEmpty { params["attachments"] = .array(att) }

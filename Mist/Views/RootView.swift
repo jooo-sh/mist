@@ -38,11 +38,14 @@ struct RootView: View {
         .onChange(of: model.drawerOpen) { _, open in
             if open && model.splitLayout { model.drawerOpen = false }
         }
-        .appSheet(item: $model.editing, onDismiss: { model.presentPendingAgentSetup() }) { profile in
+        .appSheet(item: $model.editing, onDismiss: { model.presentPendingSheets() }) { profile in
             GatewayEditor(profile: profile).environment(model)
         }
-        .appSheet(item: $model.agentSetup) { target in
+        .appSheet(item: $model.agentSetup, onDismiss: { model.presentPendingSheets() }) { target in
             AgentSetupView(gatewayID: target.gatewayID).environment(model)
+        }
+        .appSheet(item: $model.mistSetup) { target in
+            MistSetupView(gatewayID: target.gatewayID).environment(model)
         }
         .appSheet(item: $model.editingCharacter) { c in
             ContactEditor(character: c).environment(model)
@@ -52,6 +55,7 @@ struct RootView: View {
         }
         .appSheet(isPresented: $model.showingSettings, fullWidth: true, onDismiss: {
             if let t = model.pendingConnectors { model.pendingConnectors = nil; model.connectors = t }
+            model.presentPendingSheets()
         }) {
             SettingsView().environment(model)
         }

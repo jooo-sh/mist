@@ -130,11 +130,12 @@ final class ImageCache {
         return e
     }
 
-    func load(_ url: URL, blurred wantsBlur: Bool = false) async {
+    /// `authToken` is sent as a bearer token, for images served by the gateway.
+    func load(_ url: URL, blurred wantsBlur: Bool = false, authToken: String? = nil) async {
         let e = entry(url)
         if e.image == nil, !e.failed, !e.loading {
             e.loading = true
-            let image = await Self.fetch(url)
+            let image = await Self.fetch(url, authToken: authToken)
             e.loading = false
             e.image = image
             e.failed = image == nil
@@ -146,10 +147,12 @@ final class ImageCache {
         }
     }
 
-    private nonisolated static func fetch(_ url: URL) async -> UIImage? {
+    private nonisolated static func fetch(_ url: URL, authToken: String? = nil) async -> UIImage? {
         var req = URLRequest(url: url)
         req.timeoutInterval = 20
-        guard let (data, _) = try? await URLSession.shared.data(for: req) else { return nil }
+        if let authToken { req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization") }
+        guard let (data, resp) = try? await URLSession.shared.data(for: req) else { return nil }
+        if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { return nil }
         return await Task.detached(priority: .userInitiated) {
             await UIImage(data: data)?.byPreparingForDisplay()
         }.value

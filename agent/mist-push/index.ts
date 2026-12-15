@@ -16,8 +16,8 @@ import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 //   POST /mist/push/test       (gateway token)  send a test push to a phone
 //   GET  /mist/push/avatar/<hash>.png           character photos for Bark's icon (unguessable)
 //
-// Install: copy to ~/.openclaw/plugins/, add the path to plugins.load.paths and enable
-// "mist-push" in plugins.entries (with hooks.allowConversationAccess), then restart the gateway.
+// Mist installs this with `plugins.install` (git source) and enables it with
+// hooks.allowConversationAccess. Set `skipChannels` to leave out channels that already notify.
 
 const DIR = join(homedir(), ".openclaw", "mist-push");
 const DEVICES = join(DIR, "devices.json");
@@ -184,8 +184,9 @@ export default definePluginEntry({
     api.on("agent_end", async (event: any, ctx: any) => {
       if (!event?.success) return;
       const channel = String(ctx?.channel ?? ctx?.messageProvider ?? "");
-      // Telegram already notifies for its own conversations.
-      if (channel === "telegram") return;
+      // Channels with their own notifications (set in the plugin config).
+      const skip = (api as any).pluginConfig?.skipChannels;
+      if (channel && Array.isArray(skip) && skip.includes(channel)) return;
       const messages: any[] = Array.isArray(event?.messages) ? event.messages : [];
       const last = [...messages].reverse().find((m) => m?.role === "assistant" && textOf(m).trim());
       if (!last) return;

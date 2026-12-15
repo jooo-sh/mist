@@ -36,6 +36,24 @@ final class AppModel {
     var pendingAgentSetup: UUID?
     /// Set by settings so connectors open once its sheet has finished dismissing.
     var pendingConnectors: ConnectorsTarget?
+    /// The gateway being set up for Mist's skill and push plugin.
+    var mistSetup: MistSetupTarget?
+    /// Set by another sheet so Mist setup opens once that sheet has finished dismissing.
+    var pendingMistSetup: UUID?
+
+    /// Opens Mist setup if another sheet asked for it while closing.
+    func presentPendingSheets() {
+        presentPendingAgentSetup()
+        if let id = pendingMistSetup {
+            pendingMistSetup = nil
+            mistSetup = MistSetupTarget(gatewayID: id)
+        }
+    }
+
+    /// Re-checks the `mist-app` skill for every open chat on a gateway, after installing it.
+    func refreshAppSkill(on gatewayID: UUID) async {
+        for c in chats.values where c.connection.profile.id == gatewayID { await c.refreshAppSkill() }
+    }
 
     /// Connectors for the active character's gateway (or the first one).
     func openConnectors(gatewayID: UUID? = nil) {

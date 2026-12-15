@@ -23,9 +23,9 @@ struct GatewayEditor: View {
             }
             .disabled(!valid)
         } content: {
-            KitSection("Gateway", footer: "Use the gateway's Tailscale Serve URL, or a tailnet IP and port such as 100.64.0.1:18789. Keep the Tailscale app connected.") {
+            KitSection("Gateway", footer: "The address your phone reaches the gateway at, such as `wss://gateway.example.com`, a Tailscale Serve URL, or an IP and port like `192.168.1.20:18789`.") {
                 KitTextField("Name, e.g. Home server", text: $profile.name)
-                KitTextField("wss://host.tailnet.ts.net", text: $profile.url)
+                KitTextField("wss://gateway.example.com", text: $profile.url)
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -41,6 +41,10 @@ struct GatewayEditor: View {
                 KitCard {
                     KitRow("Add agents from this gateway", icon: "person.2.badge.plus", chevron: true) {
                         model.pendingAgentSetup = profile.id
+                        dismiss()
+                    }
+                    KitRow("Mist features", icon: "sparkles", subtitle: "Rich replies and notifications", chevron: true) {
+                        model.pendingMistSetup = profile.id
                         dismiss()
                     }
                     KitRow("Connectors", icon: "puzzlepiece.extension", chevron: true) {
