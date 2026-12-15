@@ -115,34 +115,42 @@ struct ReplySegmentsView: View {
     let segments: [ReplySegment]
     var partID: String?
     var chat: GatewayChat?
+    var animateInsertion = false
 
     var body: some View {
         ForEach(segments) { seg in
-            switch seg {
-            case .text(let id, let t):
-                if let url = ReplyContent.bareURL(t) {
-                    Group {
-                        if MediaService.detect(url) != nil {
-                            GenMedia(node: ["type": "media", "url": .string(url.absoluteString)])
-                        } else {
-                            RichLinkCard(url: url)
+            Group {
+                switch seg {
+                case .text(let id, let t):
+                    if let url = ReplyContent.bareURL(t) {
+                        Group {
+                            if MediaService.detect(url) != nil {
+                                GenMedia(node: ["type": "media", "url": .string(url.absoluteString)])
+                            } else {
+                                RichLinkCard(url: url)
+                            }
                         }
+                        .padding(.trailing, 40)
+                    } else {
+                        AssistantBubble(text: t, chat: partID == nil ? nil : chat, partID: partID == nil ? nil : id)
                     }
-                    .padding(.trailing, 40)
-                } else {
-                    AssistantBubble(text: t, chat: partID == nil ? nil : chat, partID: partID == nil ? nil : id)
+                case .component(let id, let json):
+                    GenUIView(node: json)
+                        .environment(\.genUIKey, chat?.reactionKey(id) ?? id)
+                        .padding(.trailing, 24)
+                        .padding(.vertical, 2)
+                case .building:
+                    BuildingComponent().padding(.trailing, 24)
+                case .invalid:
+                    Label("Couldn't show this component", systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(Theme.secondaryText)
                 }
-            case .component(let id, let json):
-                GenUIView(node: json)
-                    .environment(\.genUIKey, chat?.reactionKey(id) ?? id)
-                    .padding(.trailing, 24)
-                    .padding(.vertical, 2)
-            case .building:
-                BuildingComponent().padding(.trailing, 24)
-            case .invalid:
-                Label("Couldn't show this component", systemImage: "exclamationmark.triangle")
-                    .font(.caption).foregroundStyle(Theme.secondaryText)
             }
+            .transition(animateInsertion
+                        ? .asymmetric(
+                            insertion: .opacity.combined(with: .move(edge: .bottom)).combined(with: .scale(scale: 0.96, anchor: .bottomLeading)),
+                            removal: .identity)
+                        : .identity)
         }
     }
 }
@@ -443,11 +451,11 @@ struct LiveRunView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            ReplySegmentsView(segments: segments, partID: nil, chat: nil)
+            ReplySegmentsView(segments: segments, partID: nil, chat: nil, animateInsertion: true)
             TypingIndicator()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .animation(.snappy(duration: 0.25), value: segments.count)
+        .animation(.spring(response: 0.32, dampingFraction: 0.84), value: segments.count)
     }
 }
 

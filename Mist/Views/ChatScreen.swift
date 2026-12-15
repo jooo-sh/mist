@@ -122,7 +122,6 @@ struct MessageList: View {
 
     var body: some View {
         let messages = chat.messages.filter(\.isVisible)
-        let liveSegments = chat.isRunning ? ReplySegmenter.completedLive(chat.streamingText) : []
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -147,7 +146,7 @@ struct MessageList: View {
                     }
 
                     if chat.isRunning {
-                        LiveRunView(segments: liveSegments).padding(.top, 14)
+                        LiveRunView(segments: chat.liveBubbles).padding(.top, 14)
                     }
 
                     if let err = chat.lastError {
@@ -168,20 +167,20 @@ struct MessageList: View {
             .defaultScrollAnchor(.bottom)
             .onChange(of: chat.messages.count) { oldCount, newCount in
                 if oldCount > 0 && newCount > 0 {
-                    proxy.scrollTo("bottom", anchor: .bottom)
+                    withAnimation(.easeOut(duration: 0.22)) { proxy.scrollTo("bottom", anchor: .bottom) }
                 }
             }
             .onChange(of: chat.messages.last?.id) { _, _ in
                 if !chat.messages.isEmpty {
-                    proxy.scrollTo("bottom", anchor: .bottom)
+                    withAnimation(.easeOut(duration: 0.22)) { proxy.scrollTo("bottom", anchor: .bottom) }
                 }
             }
-            .onChange(of: liveSegments.count) { _, _ in
-                withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+            .onChange(of: chat.liveBubbles.count) { _, _ in
+                withAnimation(.easeOut(duration: 0.22)) { proxy.scrollTo("bottom", anchor: .bottom) }
             }
             .onChange(of: chat.isRunning) { _, running in
                 if running {
-                    withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+                    withAnimation(.easeOut(duration: 0.22)) { proxy.scrollTo("bottom", anchor: .bottom) }
                 }
             }
             .onChange(of: chat.optimisticUser?.id) { _, _ in

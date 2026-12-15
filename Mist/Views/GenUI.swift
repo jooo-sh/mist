@@ -16,7 +16,7 @@ extension EnvironmentValues {
 
 // MARK: - Splitting a reply into bubbles and components
 
-enum ReplySegment: Identifiable {
+enum ReplySegment: Identifiable, Equatable {
     case text(id: String, String)
     case component(id: String, JSONValue)
     case building(id: String)

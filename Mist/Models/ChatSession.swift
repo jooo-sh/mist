@@ -80,6 +80,8 @@ final class GatewayChat {
     // Live run
     var runId: String?
     var streamingText = ""
+    /// Completed bubbles revealed so far for the in-flight reply (paced so multi-bubble replies land naturally).
+    var liveBubbles: [ReplySegment] = []
     var liveTools: [ToolCall] = []
     var statusLabel: String?
     var lastError: String?
@@ -87,7 +89,17 @@ final class GatewayChat {
     var reactionTarget: ReactionTarget?
     var commands: [SlashCommand] = []
 
-    var isRunning: Bool { runId != nil || optimisticUser != nil }
+    var isRunning: Bool { runId != nil || optimisticUser != nil || pendingFinal != nil }
+
+    private struct PendingFinal {
+        let text: String
+        let timestamp: Date
+        let runId: String?
+        let segments: [ReplySegment]
+    }
+    private var pendingFinal: PendingFinal?
+    private var lastRevealAt: ContinuousClock.Instant?
+    private var revealTask: Task<Void, Never>?
 
     private var listenerIds: [UUID] = []
     private var messageCache: [String: [ChatMessage]] = [:]
@@ -229,6 +241,7 @@ final class GatewayChat {
         listenerIds = []
         rosterRefresh?.cancel()
         bootstrapTask?.cancel()
+        revealTask?.cancel()
     }
 
     func reloadHistory() async {
@@ -245,12 +258,18 @@ final class GatewayChat {
                 (m.id.hasPrefix("local-") || m.id.hasPrefix("pending-")) && !recent.contains { $0.contains(m.plainText) }
             }
             fresh.append(contentsOf: pending)
+            if pendingFinal != nil {
+                clearLive()
+                optimisticUser = nil
+            }
             if fresh != messages { messages = fresh }
             lastError = nil
             hasBootstrapped = true
             if let run = h["inFlightRun"], let id = run["runId"]?.string {
                 runId = id
                 streamingText = run["text"]?.string ?? ""
+                liveBubbles = ReplySegmenter.completedLive(streamingText)
+                lastRevealAt = liveBubbles.isEmpty ? nil : .now
                 statusLabel = "is working"
             }
         } catch {
@@ -269,6 +288,7 @@ final class GatewayChat {
         guard let key = selectedKey else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return }
+        if let final = pendingFinal { commitPendingFinal(final, reload: false) }
         lastError = nil
 
         for a in attachments {
@@ -332,7 +352,12 @@ final class GatewayChat {
                 }
                 return
             }
-            if let id = p["runId"]?.string { runId = id }
+            if let id = p["runId"]?.string {
+                if let final = pendingFinal, final.runId != id {
+                    commitPendingFinal(final, reload: false)
+                }
+                runId = id
+            }
             switch p["state"]?.string {
             case "status":
                 statusLabel = Self.phaseLabel(p["phase"]?.string)
@@ -347,8 +372,9 @@ final class GatewayChat {
                 if next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !streamingText.isEmpty { break }
                 streamingText = next
                 statusLabel = "is typing"
+                scheduleReveal()
             case "final":
-                commitFinal(p["message"])
+                enqueueFinal(p["message"])
             case "aborted", "error":
                 if p["state"]?.string == "error" { lastError = p["errorMessage"]?.string ?? "The run failed" }
                 Task {
@@ -375,22 +401,108 @@ final class GatewayChat {
         }
     }
 
-    /// Shows the finished reply straight from the `final` event (no gap while history reloads),
+    /// Hands the `final` event to the bubble pacer so multi-bubble replies land one by one
+    /// with a natural typing pause instead of jumping onto screen all at once.
+    private func enqueueFinal(_ message: JSONValue?) {
+        let text = message.map { TranscriptParser.text(of: $0) } ?? streamingText
+        let ts = message?["timestamp"]?.double.map { Date(timeIntervalSince1970: $0 / 1000) } ?? .now
+        if !text.isEmpty {
+            onAssistantReply?(text, selectedKey, selectedTitle)
+        }
+        let cleaned = MessageText.cleanAssistant(text).0
+        let segments = cleaned.isEmpty ? [] : ReplySegmenter.split(cleaned, baseID: "live")
+        let final = PendingFinal(text: text, timestamp: ts, runId: runId, segments: segments)
+        if segments.count <= liveBubbles.count + 1 && lastRevealAt == nil {
+            commitPendingFinal(final)
+            return
+        }
+        pendingFinal = final
+        scheduleReveal()
+    }
+
+    /// Commits the finished reply into `messages` (no gap while history reloads),
     /// then refreshes history quietly so ids and anything from other clients line up.
-    private func commitFinal(_ message: JSONValue?) {
+    private func commitPendingFinal(_ final: PendingFinal, reload: Bool = true) {
         var added: [ChatMessage] = []
         if let u = optimisticUser { added.append(u) }
-        let text = message.map { TranscriptParser.text(of: $0) } ?? streamingText
-        if !text.isEmpty {
-            let ts = message?["timestamp"]?.double.map { Date(timeIntervalSince1970: $0 / 1000) } ?? .now
-            let id = "local-\(runId ?? UUID().uuidString)"
-            added.append(ChatMessage(id: id, role: .assistant, parts: [.text(id: "\(id)-0", text)], timestamp: ts))
-            onAssistantReply?(text, selectedKey, selectedTitle)
+        if !final.text.isEmpty {
+            let id = "local-\(final.runId ?? UUID().uuidString)"
+            added.append(ChatMessage(id: id, role: .assistant, parts: [.text(id: "\(id)-0", final.text)], timestamp: final.timestamp))
         }
         if !added.isEmpty { messages = TranscriptParser.clean(messages + added) }
         clearLive()
         optimisticUser = nil
-        Task { await reloadHistory() }
+        if reload { Task { await reloadHistory() } }
+    }
+
+    private func availableLiveBubbles() -> [ReplySegment] {
+        if let pendingFinal { return pendingFinal.segments }
+        return ReplySegmenter.completedLive(streamingText)
+    }
+
+    private func scheduleReveal() {
+        guard revealTask == nil else { return }
+        revealTask = Task { @MainActor [weak self] in
+            defer { self?.revealTask = nil }
+            while let self, !Task.isCancelled {
+                if let final = self.pendingFinal {
+                    let target = final.segments
+                    if target.count <= self.liveBubbles.count {
+                        self.commitPendingFinal(final)
+                        return
+                    }
+                    if let last = self.lastRevealAt {
+                        let delay = Self.pacingDelay(for: target[self.liveBubbles.count])
+                        let elapsed = ContinuousClock.now - last
+                        if elapsed < delay {
+                            self.statusLabel = "is typing"
+                            try? await Task.sleep(for: delay - elapsed)
+                            guard !Task.isCancelled else { return }
+                        }
+                    }
+                    guard let currentFinal = self.pendingFinal else { return }
+                    let currentTarget = currentFinal.segments
+                    if self.liveBubbles.count + 1 >= currentTarget.count {
+                        self.commitPendingFinal(currentFinal)
+                        return
+                    } else {
+                        self.liveBubbles.append(currentTarget[self.liveBubbles.count])
+                        self.lastRevealAt = .now
+                        self.statusLabel = "is typing"
+                        continue
+                    }
+                }
+
+                let target = self.availableLiveBubbles()
+                guard target.count > self.liveBubbles.count else { return }
+                let nextSeg = target[self.liveBubbles.count]
+                if let last = self.lastRevealAt {
+                    let delay = Self.pacingDelay(for: nextSeg)
+                    let elapsed = ContinuousClock.now - last
+                    if elapsed < delay {
+                        try? await Task.sleep(for: delay - elapsed)
+                        guard !Task.isCancelled else { return }
+                    }
+                }
+                if self.pendingFinal != nil { continue }
+                let fresh = self.availableLiveBubbles()
+                guard fresh.count > self.liveBubbles.count else { return }
+                self.liveBubbles.append(fresh[self.liveBubbles.count])
+                self.lastRevealAt = .now
+            }
+        }
+    }
+
+    private static func pacingDelay(for segment: ReplySegment) -> Duration {
+        switch segment {
+        case .text(_, let text):
+            let ms = min(1050, 500 + text.count * 4)
+            return .milliseconds(ms)
+        case .component:
+            return .milliseconds(700)
+        case .building, .invalid:
+            return .milliseconds(500)
+        }
     }
 
     private func applyTool(_ d: JSONValue) {
@@ -410,8 +522,13 @@ final class GatewayChat {
     }
 
     private func clearLive() {
+        revealTask?.cancel()
+        revealTask = nil
+        pendingFinal = nil
+        lastRevealAt = nil
         runId = nil
         streamingText = ""
+        liveBubbles = []
         liveTools = []
         statusLabel = nil
     }
