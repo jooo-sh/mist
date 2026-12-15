@@ -7,7 +7,9 @@
 <p align="center">
   An iPhone and Mac app for chatting with your <a href="https://openclaw.ai">OpenClaw</a> agents.
   <br>
-  <a href="https://jooo-sh.github.io/mist/">Docs</a>
+  <a href="https://jooo-sh.github.io/mist/">Docs</a> ·
+  <a href="#screenshots">Screenshots</a> ·
+  <a href="https://github.com/jooo-sh/mist/releases">Download</a>
 </p>
 
 ---
@@ -17,6 +19,15 @@ can send cards that render natively in the chat, such as charts, tickers, polls,
 checklists. You can connect several gateways at once.
 
 Built with SwiftUI for iOS 26.
+
+## Screenshots
+
+<p>
+  <img src="docs/public/screenshots/1-juniper.png" width="24%" alt="Chat with a sleep chart and reply buttons">
+  <img src="docs/public/screenshots/2-atlas.png" width="24%" alt="Trip plan with a map, itinerary, countdown and poll">
+  <img src="docs/public/screenshots/3-penny.png" width="24%" alt="Stock tickers and a donut chart">
+  <img src="docs/public/screenshots/4-contact.png" width="24%" alt="Contact page">
+</p>
 
 ## Getting started
 
