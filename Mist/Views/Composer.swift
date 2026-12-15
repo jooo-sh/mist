@@ -14,7 +14,11 @@ struct Composer: View {
     @State private var showFiles = false
     @State private var showCamera = false
     @State private var showAttach = false
+    #if targetEnvironment(macCatalyst)
+    @State private var macFocused = false
+    #else
     @FocusState private var focused: Bool
+    #endif
 
     private var canSend: Bool {
         chat.connection.state == .connected &&
@@ -40,12 +44,27 @@ struct Composer: View {
                 }
                 .buttonStyle(.plain)
 
+                #if targetEnvironment(macCatalyst)
+                ZStack(alignment: .leading) {
+                    if text.isEmpty {
+                        Text("Message")
+                            .font(.system(size: 16))
+                            .foregroundStyle(Color(uiColor: .placeholderText))
+                            .allowsHitTesting(false)
+                    }
+                    MacComposerTextView(text: $text, isFocused: $macFocused) {
+                        if canSend { send() }
+                    }
+                }
+                .padding(.vertical, 9)
+                #else
                 TextField("Message", text: $text, axis: .vertical)
                     .lineLimit(1...6)
                     .font(.system(size: 16))
                     .textFieldStyle(.plain)
                     .focused($focused)
                     .padding(.vertical, 9)
+                #endif
 
                 sendButton
             }
@@ -69,7 +88,11 @@ struct Composer: View {
                 browseCommands { c in
                     if c.acceptsArgs || !c.args.isEmpty {
                         text = c.trigger + " "
+                        #if targetEnvironment(macCatalyst)
+                        macFocused = true
+                        #else
                         focused = true
+                        #endif
                     } else {
                         Task { await chat.send(c.trigger, attachments: []) }
                     }
@@ -208,3 +231,144 @@ struct CameraPicker: UIViewControllerRepresentable {
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { parent.dismiss() }
     }
 }
+
+#if targetEnvironment(macCatalyst)
+/// Multiline composer field for Mac Catalyst where Return sends immediately and
+/// Shift+Return inserts a newline.
+private struct MacComposerTextView: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var isFocused: Bool
+    var maxLines: Int = 6
+    var onSend: () -> Void
+
+    final class ComposerUITextView: UITextView {
+        var onSend: (() -> Void)?
+
+        override var keyCommands: [UIKeyCommand]? {
+            let sendReturn = UIKeyCommand(input: "\r", modifierFlags: [], action: #selector(handleReturn))
+            sendReturn.wantsPriorityOverSystemBehavior = true
+            let newlineReturn = UIKeyCommand(input: "\r", modifierFlags: .shift, action: #selector(handleShiftReturn))
+            newlineReturn.wantsPriorityOverSystemBehavior = true
+            let sendNumpad = UIKeyCommand(input: "\u{3}", modifierFlags: [], action: #selector(handleReturn))
+            sendNumpad.wantsPriorityOverSystemBehavior = true
+            let newlineNumpad = UIKeyCommand(input: "\u{3}", modifierFlags: .shift, action: #selector(handleShiftReturn))
+            newlineNumpad.wantsPriorityOverSystemBehavior = true
+            return [sendReturn, newlineReturn, sendNumpad, newlineNumpad] + (super.keyCommands ?? [])
+        }
+
+        override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+            if action == #selector(handleReturn) || action == #selector(handleShiftReturn) {
+                return isFirstResponder && markedTextRange == nil
+            }
+            return super.canPerformAction(action, withSender: sender)
+        }
+
+        @objc private func handleReturn() {
+            onSend?()
+        }
+
+        @objc private func handleShiftReturn() {
+            insertText("\n")
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            let overflows = contentSize.height > bounds.height + 1
+            if showsVerticalScrollIndicator != overflows {
+                showsVerticalScrollIndicator = overflows
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> ComposerUITextView {
+        let tv = ComposerUITextView()
+        tv.delegate = context.coordinator
+        tv.onSend = onSend
+        tv.font = .systemFont(ofSize: 16)
+        tv.textColor = .label
+        tv.backgroundColor = .clear
+        tv.textContainerInset = .zero
+        tv.textContainer.lineFragmentPadding = 0
+        tv.allowsEditingTextAttributes = false
+        tv.isScrollEnabled = true
+        tv.bounces = false
+        tv.showsHorizontalScrollIndicator = false
+        tv.showsVerticalScrollIndicator = false
+        tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        tv.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        return tv
+    }
+
+    func updateUIView(_ uiView: ComposerUITextView, context: Context) {
+        context.coordinator.parent = self
+        uiView.onSend = onSend
+
+        if uiView.text != text {
+            uiView.text = text
+            let end = uiView.endOfDocument
+            uiView.selectedTextRange = uiView.textRange(from: end, to: end)
+            if text.isEmpty {
+                uiView.contentOffset = .zero
+            }
+            uiView.invalidateIntrinsicContentSize()
+        }
+
+        if isFocused && !uiView.isFirstResponder {
+            DispatchQueue.main.async { uiView.becomeFirstResponder() }
+        } else if !isFocused && uiView.isFirstResponder {
+            DispatchQueue.main.async { uiView.resignFirstResponder() }
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: ComposerUITextView, context: Context) -> CGSize? {
+        let lineHeight = uiView.font?.lineHeight ?? 20
+        let minHeight = ceil(lineHeight)
+        let maxHeight = ceil(lineHeight * CGFloat(maxLines))
+        let targetWidth = (proposal.width ?? uiView.bounds.width) > 0 ? (proposal.width ?? uiView.bounds.width) : 200
+        let fitting = uiView.sizeThatFits(CGSize(width: targetWidth, height: .greatestFiniteMagnitude))
+        let height = min(max(ceil(fitting.height), minHeight), maxHeight)
+        return CGSize(width: proposal.width ?? fitting.width, height: height)
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: MacComposerTextView
+        init(_ parent: MacComposerTextView) { self.parent = parent }
+
+        private static func isShiftOrOptionHeld() -> Bool {
+            guard let cls: AnyClass = NSClassFromString("NSEvent") else { return false }
+            let sel = NSSelectorFromString("modifierFlags")
+            guard let method = class_getClassMethod(cls, sel) else { return false }
+            typealias Fn = @convention(c) (AnyClass, Selector) -> UInt
+            let fn = unsafeBitCast(method_getImplementation(method), to: Fn.self)
+            let flags = fn(cls, sel)
+            // NSEventModifierFlagShift (1 << 17) | NSEventModifierFlagOption (1 << 19)
+            return (flags & ((1 << 17) | (1 << 19))) != 0
+        }
+
+        func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            if text == "\n", textView.markedTextRange == nil, !Self.isShiftOrOptionHeld() {
+                parent.onSend()
+                return false
+            }
+            return true
+        }
+
+        func textViewDidChange(_ textView: UITextView) {
+            if parent.text != textView.text {
+                parent.text = textView.text
+            }
+            textView.invalidateIntrinsicContentSize()
+        }
+
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            if !parent.isFocused { parent.isFocused = true }
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            if parent.isFocused { parent.isFocused = false }
+        }
+    }
+}
+#endif
