@@ -3,7 +3,7 @@ import UIKit
 
 /// Optional push notifications through the Bark app (https://bark.day.app), for sideloaded
 /// builds that can't use Apple push. Each gateway runs the `mist-push` plugin
-/// (`agent/mist-push/`, installed from Mist setup): Mist registers this phone's Bark key, an encryption key and its
+/// (`plugins/mist-push/`, installed from Mist setup): Mist registers this phone's Bark key, an encryption key and its
 /// characters there, and reports whether Mist is open, so the gateway only sends replies to
 /// Bark while Mist is closed. Pushes are encrypted, so Bark's server can't read them.
 @MainActor

@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-/// The `mist-app` skill that ships inside the app (`agent/mist-app/SKILL.md`). It tells agents how
+/// The `mist-app` skill that ships inside the app (`skills/mist-app/SKILL.md`). It tells agents how
 /// Mist shows replies: bubbles, reactions, voice notes and native components. Mist installs it on
 /// each agent itself, so a gateway needs no manual setup.
 @MainActor
@@ -12,7 +12,7 @@ enum AppSkill {
         /// Not checked yet, or the gateway couldn't say.
         case unknown
         case missing
-        /// Installed, but not the copy this build ships (or installed by hand).
+        /// Installed, but a different version from the one this build ships.
         case outdated
         case installed
 
@@ -43,13 +43,29 @@ enum AppSkill {
         let skill = (r["skills"]?.array ?? []).first { ($0["skillKey"]?.string ?? $0["name"]?.string) == slug || $0["name"]?.string == slug }
         let status: Status
         if let skill, skill["disabled"]?.bool != true {
-            let installed = UserDefaults.standard.string(forKey: hashKey(gatewayID, agentId))
-            status = installed != nil && installed == contentHash ? .installed : .outdated
+            status = await versionStatus(of: skill, on: connection, gatewayID: gatewayID, agentId: agentId)
         } else {
             status = .missing
         }
         UserDefaults.standard.set(status.rawValue, forKey: statusKey(gatewayID, agentId))
         return status
+    }
+
+    /// Compares the installed `SKILL.md` with the bundled one. Copies installed by hand count
+    /// too. When the gateway can't share the file (`skills.files.get` is 2026.10+), an installed
+    /// copy is trusted rather than flagged.
+    private static func versionStatus(of skill: JSONValue, on connection: GatewayConnection, gatewayID: UUID, agentId: String) async -> Status {
+        let recorded = UserDefaults.standard.string(forKey: hashKey(gatewayID, agentId))
+        guard let contentHash else { return .installed }
+        let path = skill["filePath"]?.string ?? skill["baseDir"]?.string.map { "\($0)/SKILL.md" }
+        guard let path,
+              let f = try? await connection.request("skills.files.get", ["agentId": .string(agentId), "path": .string(path)]),
+              let text = f["content"]?.string else {
+            return recorded == nil || recorded == contentHash ? .installed : .outdated
+        }
+        let installed = sha256Hex(Data(text.utf8))
+        UserDefaults.standard.set(installed, forKey: hashKey(gatewayID, agentId))
+        return installed == contentHash ? .installed : .outdated
     }
 
     // MARK: Install

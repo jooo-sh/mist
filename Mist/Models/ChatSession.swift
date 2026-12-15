@@ -110,6 +110,7 @@ final class GatewayChat {
     var onMainPreview: ((String?, Date?) -> Void)?
     var onAssistantReply: ((String, String?, String?) -> Void)?
     var onUserSent: (() -> Void)?
+    var onDefaultAgent: ((String?) -> Void)?
     var messages: [ChatMessage] = []
     var isLoadingHistory = false
     /// True once initial sessions + history have loaded at least once on a live connection.
@@ -210,6 +211,7 @@ final class GatewayChat {
            let r = try? await connection.request("agents.list", [:]) {
             guard !Task.isCancelled else { return }
             defaultAgentId = r["defaultId"]?.string
+            onDefaultAgent?(defaultAgentId)
         }
         guard !Task.isCancelled else { return }
         await loadSessions(subscribe: true)

@@ -1,12 +1,16 @@
 # mist-push
 
-OpenClaw plugin that sends replies to the [Mist](https://github.com/) iOS app as
-[Bark](https://bark.day.app) notifications while Mist is closed. Sideloaded builds can't use
-Apple push, so the gateway hands finished replies to Bark instead. Pushes are AES-256-CBC
-encrypted, so Bark's server can't read them.
+OpenClaw plugin that sends replies to the Mist iOS app as [Bark](https://bark.day.app)
+notifications while Mist is closed. Sideloaded builds can't use Apple push, so the gateway
+hands finished replies to Bark instead. Pushes are AES-256-CBC encrypted, so Bark's server
+can't read them.
 
-Mist installs and enables this plugin for you: open **Settings → Notifications**, choose
-**Bark**, and follow the prompt. It needs admin access to the gateway, which Mist asks for.
+Mist installs and enables this plugin for you from **Mist features** (in a gateway's settings,
+or from **Settings → Notifications → Bark**). It needs admin access to the gateway, which Mist
+asks for.
+
+This plugin is developed in the Mist repo under `plugins/mist-push/` and mirrored here, so
+send changes there.
 
 ## Manual install
 

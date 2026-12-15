@@ -116,15 +116,38 @@ final class AppModel {
             )
         }
         c.onUserSent = { [weak self] in self?.notifications.requestAuthorizationIfNeeded() }
+        let gatewayID = profile.id
+        c.onDefaultAgent = { [weak self] id in self?.setDefaultAgent(id, for: gatewayID) }
         chats[character.id] = c
         // Joining a connection that's already up: load now, there won't be another connect event.
         if conn.state == .connected { c.scheduleBootstrap() }
         return c
     }
 
-    /// The OpenClaw agent a character talks to, resolving the gateway default once it's known.
+    /// The OpenClaw agent a character talks to. A character without one uses the gateway's
+    /// default agent; `main` (OpenClaw's own default) is only a last resort before that's known.
     func agentID(for character: Character) -> String {
-        character.agentId ?? chats[character.id]?.effectiveAgentId ?? "main"
+        character.agentId ?? chats[character.id]?.effectiveAgentId
+            ?? character.gatewayID.flatMap { defaultAgents[$0] } ?? "main"
+    }
+
+    /// Each gateway's default agent (`agents.list` `defaultId`), remembered across launches.
+    private(set) var defaultAgents: [UUID: String] = {
+        let raw = UserDefaults.standard.dictionary(forKey: "defaultAgents") as? [String: String] ?? [:]
+        return Dictionary(uniqueKeysWithValues: raw.compactMap { k, v in UUID(uuidString: k).map { ($0, v) } })
+    }()
+
+    func setDefaultAgent(_ id: String?, for gatewayID: UUID) {
+        guard let id, !id.isEmpty, defaultAgents[gatewayID] != id else { return }
+        defaultAgents[gatewayID] = id
+        UserDefaults.standard.set(Dictionary(uniqueKeysWithValues: defaultAgents.map { ($0.uuidString, $1) }), forKey: "defaultAgents")
+    }
+
+    /// Looks up and remembers a connected gateway's default agent.
+    func loadDefaultAgent(on gatewayID: UUID) async {
+        guard let conn = connections[gatewayID], conn.state == .connected,
+              let r = try? await conn.request("agents.list", [:]) else { return }
+        setDefaultAgent(r["defaultId"]?.string, for: gatewayID)
     }
 
     func activate(_ character: Character) {
@@ -248,6 +271,7 @@ final class AppModel {
         }
         let r = try await conn.request("agents.list", [:])
         let defaultId = r["defaultId"]?.string
+        setDefaultAgent(defaultId, for: gatewayID)
         let list = r["agents"]?.array ?? r.array ?? []
         return await withTaskGroup(of: (Int, AgentInfo?).self) { group in
             for (i, a) in list.enumerated() {

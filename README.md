@@ -41,7 +41,7 @@ Changes need `operator.admin`. The first time, tap **Request admin access** and 
 
 ## Native components
 
-Agents learn the component format from the `mist-app` skill (`agent/mist-app/SKILL.md`), which
+Agents learn the component format from the `mist-app` skill (`skills/mist-app/SKILL.md`), which
 ships inside the app. **Mist features** uploads it to each agent's workspace with
 `skills.upload.*` and `skills.install`. That needs admin access (Mist asks for it) and briefly
 turns on `skills.install.allowUploadedArchives`, which Mist turns back off afterwards.
@@ -58,7 +58,7 @@ sample data.
 
 Sideloaded builds can't use Apple push. Mist either stays connected in the background, or
 hands replies to the free [Bark](https://bark.day.app) app through the `mist-push` gateway
-plugin (`agent/mist-push/`, published as its own repo because gateways only install plugins
+plugin (`plugins/mist-push/`, published as its own repo because gateways only install plugins
 from remote sources). **Mist features** installs and enables the plugin for you.
 
 ## Layout
@@ -68,7 +68,19 @@ from remote sources). **Mist features** installs and enables the plugin for you.
 | `Mist/Models` | Gateways, characters, chat state, transcript parsing |
 | `Mist/Net` | Gateway WebSocket protocol and device identity |
 | `Mist/Views` | Chat UI, contact pages, components (`GenUI.swift`, `Media.swift`), slash commands |
-| `agent/mist-app` | OpenClaw skill describing the component format (bundled into the app) |
-| `agent/mist-push` | OpenClaw plugin for Bark notifications (mirrored to its own repo) |
+| `skills/mist-app` | OpenClaw skill describing the component format (bundled into the app) |
+| `plugins/mist-push` | OpenClaw plugin for Bark notifications (mirrored to its own repo) |
 | `Config/` | Build settings; `Local.xcconfig` is per machine and gitignored |
 | `Personal/` | Your own seed characters and photos (gitignored) |
+| `scripts/` | Repo tooling, such as mirroring a package to its own repo |
+
+This is a monorepo: the iOS app sits at the root, and the gateway-side pieces live beside it in
+`skills/` and `plugins/`, each one self-contained. Gateways only install plugins from a remote
+source, so a plugin is mirrored to its own repo with its history:
+
+```sh
+scripts/sync-package.sh plugins/mist-push git@github.com:<owner>/mist-push.git
+```
+
+Without a remote, the script writes the split history to a local `split/<name>` branch instead.
+Make changes here, not in the mirror; the next sync carries them over.

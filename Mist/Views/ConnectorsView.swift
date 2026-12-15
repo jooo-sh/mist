@@ -709,16 +709,20 @@ struct AdminAccessSheet: View {
     @State private var working = false
     @State private var error: String?
 
-    init(connection: GatewayConnection, gatewayName: String) {
+    /// What needs admin access, in a sentence or two. Defaults to the Connectors wording.
+    let reason: String?
+
+    init(connection: GatewayConnection, gatewayName: String, reason: String? = nil) {
         self.connection = connection
         self.gatewayName = gatewayName
+        self.reason = reason
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Image(systemName: "lock.shield.fill").font(.system(size: 34)).foregroundStyle(Theme.accent)
             Text("Allow installs from Mist").font(.title2.bold()).foregroundStyle(Theme.text)
-            Text("Connecting things changes \(gatewayName), so Mist needs admin access. You approve it once on the gateway host.")
+            Text(reason ?? "Connecting things changes \(gatewayName), so Mist needs admin access. You approve it once on the gateway host.")
                 .foregroundStyle(Theme.secondaryText)
 
             if let requestId {

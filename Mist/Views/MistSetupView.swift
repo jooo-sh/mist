@@ -20,6 +20,8 @@ struct MistSetupView: View {
     @State private var error: String?
     @State private var showAdmin = false
     @State private var review: ConnectorStore.InstallReview?
+    /// Agents the skill is being installed on right now.
+    @State private var installing: Set<String> = []
 
     enum Work { case skill, push }
 
@@ -59,7 +61,10 @@ struct MistSetupView: View {
         .onAppear { connection = model.startConnection(to: gatewayID) }
         .task(id: connection?.state == .connected) { await refresh() }
         .appSheet(isPresented: $showAdmin) {
-            if let connection { AdminAccessSheet(connection: connection, gatewayName: gatewayName) }
+            if let connection {
+                AdminAccessSheet(connection: connection, gatewayName: gatewayName,
+                                 reason: "Installing Mist's skill and plugin changes \(gatewayName), so Mist needs admin access. You approve it once on the gateway host.")
+            }
         }
         .confirm(review?.title ?? "", isPresented: Binding(get: { review != nil }, set: { if !$0 { review = nil } }),
                  message: review?.message, action: "Install") {
@@ -77,7 +82,8 @@ struct MistSetupView: View {
                 KitRow("No characters on \(gatewayName) yet", icon: "person.crop.circle.badge.questionmark")
             }
             ForEach(agents, id: \.id) { a in
-                KitRow(a.names, icon: "cpu", subtitle: a.id, value: label(skill[a.id] ?? .unknown))
+                KitRow(a.names, icon: "cpu", subtitle: a.id,
+                       value: installing.contains(a.id) ? "Installing…" : label(skill[a.id] ?? .unknown))
             }
             if !needsSkill.isEmpty {
                 let updating = needsSkill.allSatisfy { skill[$0] == .outdated }
@@ -93,7 +99,7 @@ struct MistSetupView: View {
     private func label(_ s: AppSkill.Status) -> String {
         switch s {
         case .installed: "Installed"
-        case .outdated: "Update available"
+        case .outdated: "Older version"
         case .missing: "Not installed"
         case .unknown: "Checking…"
         }
@@ -104,6 +110,8 @@ struct MistSetupView: View {
         let ids = needsSkill
         Task {
             await run(.skill) {
+                installing = Set(ids)
+                defer { installing = [] }
                 try await AppSkill.install(on: connection, agentIds: ids)
                 await model.refreshAppSkill(on: gatewayID)
             }
@@ -157,6 +165,8 @@ struct MistSetupView: View {
 
     private func refresh() async {
         guard let connection, connection.state == .connected else { return }
+        // Characters without an agent use the gateway default; know it before listing them.
+        await model.loadDefaultAgent(on: gatewayID)
         for a in agents {
             skill[a.id] = await AppSkill.status(on: connection, agentId: a.id)
         }
