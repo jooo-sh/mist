@@ -80,6 +80,10 @@ struct ProfileView: View {
                 if let agent = c.agentId {
                     KitAction("Copy agent ID", systemImage: "doc.on.doc") { UIPasteboard.general.string = agent }
                 }
+                KitAction("Hide \(c.displayName)", systemImage: "eye.slash") {
+                    dismiss()
+                    model.hide(c)
+                }
                 KitAction("Delete \(c.displayName)", systemImage: "trash", role: .destructive) { confirmDelete = true }
             }
         }

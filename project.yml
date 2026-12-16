@@ -66,6 +66,7 @@ targets:
         INFOPLIST_KEY_NSCameraUsageDescription: Mist uses the camera to attach photos to messages.
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: Mist attaches photos you pick to messages.
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: Mist connects to OpenClaw gateways on your network.
+        INFOPLIST_KEY_NSFaceIDUsageDescription: Mist uses Face ID to show characters you've hidden.
     info:
       path: Mist/Info.plist
       properties:

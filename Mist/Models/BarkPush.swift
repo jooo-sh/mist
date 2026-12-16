@@ -113,7 +113,8 @@ final class BarkPush {
         defer { missingPlugin = missing }
         for p in gateways {
             guard let base = p.httpBaseURL else { continue }
-            let characters: [[String: Any]] = model.characters.characters
+            // Hidden characters are left out, so the gateway has no name or photo to push for them.
+            let characters: [[String: Any]] = model.characters.visible
                 .filter { $0.gatewayID == p.id }
                 .map { c in
                     var entry: [String: Any] = [
@@ -184,7 +185,7 @@ final class BarkPush {
 
     /// Sends a test push through the active character's gateway. Returns an error message.
     func sendTest() async -> String? {
-        guard let model, let c = model.activeCharacter ?? model.characters.characters.first,
+        guard let model, let c = model.activeCharacter ?? model.characters.visible.first,
               let p = model.profile(for: c) else { return "No character to test with" }
         await sync()
         do {

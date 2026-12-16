@@ -30,7 +30,7 @@ struct DrawerView: View {
     // MARK: Chats
 
     @ViewBuilder private var chats: some View {
-        let rows = model.characters.characters.filter {
+        let rows = model.characters.visible.filter {
             search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) ||
                 (model.previews[$0.id]?.text.localizedCaseInsensitiveContains(search) ?? false)
         }
@@ -47,6 +47,10 @@ struct DrawerView: View {
                     model.showingContact = true
                 }
                 Button("Edit", systemImage: "pencil") { model.editingCharacter = c }
+                Button("Hide", systemImage: "eye.slash") {
+                    Haptics.impact(.medium)
+                    withAnimation(.snappy) { model.hide(c) }
+                }
             }
         }
         if let gatewayID = model.activeCharacter?.gatewayID ?? model.store.profiles.first?.id {

@@ -45,7 +45,7 @@ struct ConnectorsView: View {
         .optionsSheet(isPresented: $choosingGateway, title: "Gateway") {
             ForEach(model.store.profiles) { p in
                 KitAction(p.name, systemImage: p.id == target.gatewayID ? "checkmark" : nil) {
-                    target = ConnectorsTarget(gatewayID: p.id, agentId: model.characters.characters.first { $0.gatewayID == p.id }?.agentId)
+                    target = ConnectorsTarget(gatewayID: p.id, agentId: model.characters.visible.first { $0.gatewayID == p.id }?.agentId)
                 }
             }
         }

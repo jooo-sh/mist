@@ -26,6 +26,8 @@ struct Character: Codable, Identifiable, Hashable {
 final class CharacterStore {
     private(set) var characters: [Character] = []
     private(set) var photos: [UUID: UIImage] = [:]
+    /// Characters kept out of the app until unhidden with Face ID or the passcode.
+    private(set) var hiddenIDs: Set<UUID> = []
     var activeID: UUID? {
         didSet { UserDefaults.standard.set(activeID?.uuidString, forKey: "activeCharacter") }
     }
@@ -38,12 +40,26 @@ final class CharacterStore {
         for c in characters where c.hasPhoto {
             if let img = UIImage(contentsOfFile: Self.photoURL(c.id).path) { photos[c.id] = img }
         }
+        hiddenIDs = Set((UserDefaults.standard.stringArray(forKey: "hiddenCharacters") ?? []).compactMap(UUID.init))
         if let gateway = gateways.active ?? gateways.profiles.first { applySeed(gatewayID: gateway.id) }
-        activeID = UserDefaults.standard.string(forKey: "activeCharacter").flatMap(UUID.init) ?? characters.first?.id
-        if let id = activeID, !characters.contains(where: { $0.id == id }) { activeID = characters.first?.id }
+        activeID = UserDefaults.standard.string(forKey: "activeCharacter").flatMap(UUID.init) ?? visible.first?.id
+        if let id = activeID, !visible.contains(where: { $0.id == id }) { activeID = visible.first?.id }
     }
 
-    var active: Character? { characters.first { $0.id == activeID } }
+    /// Never a hidden character.
+    var active: Character? { visible.first { $0.id == activeID } }
+
+    /// Everyone but hidden characters. Anything the user can see should list these.
+    var visible: [Character] { hiddenIDs.isEmpty ? characters : characters.filter { !hiddenIDs.contains($0.id) } }
+    var hidden: [Character] { characters.filter { hiddenIDs.contains($0.id) } }
+
+    func isHidden(_ id: UUID) -> Bool { hiddenIDs.contains(id) }
+
+    func setHidden(_ hide: Bool, for id: UUID) {
+        if hide { hiddenIDs.insert(id) } else { hiddenIDs.remove(id) }
+        UserDefaults.standard.set(hiddenIDs.map(\.uuidString), forKey: "hiddenCharacters")
+        if hide, activeID == id { activeID = visible.first?.id }
+    }
 
     /// Applies the bundled seed (see `Personal.example/`), if there is one. Without a seed,
     /// characters come from agent setup after a gateway is added.
@@ -75,7 +91,7 @@ final class CharacterStore {
             }
         }
         UserDefaults.standard.set(Array(applied), forKey: "seed.applied")
-        if activeID == nil { activeID = characters.first?.id }
+        if activeID == nil { activeID = visible.first?.id }
         save()
     }
 
@@ -91,7 +107,8 @@ final class CharacterStore {
     func remove(_ character: Character) {
         setPhoto(nil, for: character.id)
         characters.removeAll { $0.id == character.id }
-        if activeID == character.id { activeID = characters.first?.id }
+        if hiddenIDs.contains(character.id) { setHidden(false, for: character.id) }
+        if activeID == character.id { activeID = visible.first?.id }
         save()
     }
 

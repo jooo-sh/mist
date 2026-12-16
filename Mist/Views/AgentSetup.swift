@@ -98,7 +98,10 @@ struct AgentSetupView: View {
         guard connection?.state == .connected, agents == nil else { return }
         loadError = nil
         do {
-            let list = try await model.agentDirectory(on: gatewayID)
+            // Agents behind a hidden character stay out of the list too.
+            let list = try await model.agentDirectory(on: gatewayID).filter { a in
+                !(model.character(for: a, on: gatewayID).map { model.characters.isHidden($0.id) } ?? false)
+            }
             selected = Set(list.filter { model.character(for: $0, on: gatewayID) == nil }.map(\.id))
             agents = list
         } catch {

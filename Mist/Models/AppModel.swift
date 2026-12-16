@@ -1,4 +1,5 @@
 import Foundation
+import Intents
 import UIKit
 
 /// One connection per gateway, shared by every character on it; only the active gateway stays
@@ -58,7 +59,7 @@ final class AppModel {
     /// Connectors for the active character's gateway (or the first one).
     func openConnectors(gatewayID: UUID? = nil) {
         guard let id = gatewayID ?? activeCharacter?.gatewayID ?? store.profiles.first?.id else { return }
-        let agent = activeCharacter?.gatewayID == id ? activeCharacter?.agentId : characters.characters.first { $0.gatewayID == id }?.agentId
+        let agent = activeCharacter?.gatewayID == id ? activeCharacter?.agentId : characters.visible.first { $0.gatewayID == id }?.agentId
         connectors = ConnectorsTarget(gatewayID: id, agentId: agent)
     }
 
@@ -223,6 +224,29 @@ final class AppModel {
         else if removePhoto { characters.setPhoto(nil, for: c.id); c.hasPhoto = false }
         characters.upsert(c)
         if characters.activeID == c.id { activate(c) }
+    }
+
+    /// Takes a character out of the drawer, settings, notifications, Bark pushes and Siri
+    /// suggestions until it's unhidden from Settings.
+    func hide(_ character: Character) {
+        let wasActive = characters.activeID == character.id
+        characters.setHidden(true, for: character.id)
+        notifications.clearDelivered(for: character.id)
+        if notifications.banner?.characterID == character.id { notifications.dismissBanner() }
+        // Notifications donate the sender to Siri for suggestions and the share sheet. Older
+        // donations can't be singled out, so clear them all; visible characters donate again.
+        INInteraction.deleteAll()
+        if wasActive {
+            showingContact = false
+            if let next = characters.active { activate(next) } else { chats[character.id]?.connection.stop() }
+        }
+        Task { await notifications.bark.sync() }
+    }
+
+    func unhide(_ character: Character) {
+        characters.setHidden(false, for: character.id)
+        if characters.activeID == nil { activate(character) }
+        Task { await notifications.bark.sync() }
     }
 
     func delete(_ character: Character) {

@@ -31,7 +31,7 @@ struct MistSetupView: View {
 
     /// Each agent with the characters that talk to it.
     private var agents: [(id: String, names: String)] {
-        let chars = model.characters.characters.filter { $0.gatewayID == gatewayID }
+        let chars = model.characters.visible.filter { $0.gatewayID == gatewayID }
         var order: [String] = []
         var names: [String: [String]] = [:]
         for c in chars {

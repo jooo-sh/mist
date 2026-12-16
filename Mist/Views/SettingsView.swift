@@ -150,9 +150,9 @@ struct SettingsView: View {
         }
     }
 
-    private var characters: some View {
+    @ViewBuilder private var characters: some View {
         KitSection("Characters") {
-            ForEach(model.characters.characters) { c in
+            ForEach(model.characters.visible) { c in
                 Button {
                     open { model.editingCharacter = c }
                 } label: {
@@ -179,6 +179,7 @@ struct SettingsView: View {
             }
             .disabled(model.store.profiles.isEmpty)
         }
+        HiddenCharactersSection()
     }
 
     private var gateways: some View {

@@ -208,7 +208,8 @@ final class NotificationManager {
         sessionTitle: String?
     ) {
         guard isEnabled, !isMuted(characterID) else { return }
-        guard let model, let character = model.characters.character(characterID) else { return }
+        guard let model, !model.characters.isHidden(characterID),
+              let character = model.characters.character(characterID) else { return }
         guard let body = Self.formatNotificationBody(rawText: rawText, reaction: reaction) else { return }
 
         // Suppress if the user is actively looking at this exact conversation right now.
@@ -261,14 +262,16 @@ final class NotificationManager {
 
     /// Shows the in-app banner as a reply from the active character would look.
     func sendTestBanner() {
-        guard let character = model?.activeCharacter ?? model?.characters.characters.first else { return }
+        guard let character = model?.activeCharacter ?? model?.characters.visible.first else { return }
         showBanner(InAppBanner(characterID: character.id, title: character.displayName, subtitle: nil,
                                body: "This is how replies look while Mist is open.", sessionKey: nil))
     }
 
     /// Opens a conversation from a banner or notification tap.
     func openConversation(characterID: UUID, sessionKey: String?) {
-        guard let model, let character = model.characters.character(characterID) else { return }
+        // Old notifications and `mist://` links can still name a hidden character.
+        guard let model, !model.characters.isHidden(characterID),
+              let character = model.characters.character(characterID) else { return }
         model.drawerOpen = false
         model.showingContact = false
         model.showingSettings = false
@@ -296,7 +299,7 @@ final class NotificationManager {
         guard isAuthorized else { return false }
 
         let character = model?.activeCharacter
-            ?? model?.characters.characters.first
+            ?? model?.characters.visible.first
             ?? Character(name: "Mist", about: "Your OpenClaw companion")
         let photo = model?.characters.photos[character.id]
 
