@@ -214,10 +214,17 @@ enum ReplySegmenter {
     private static func bubbles(_ lines: [String], completedOnly: Bool = false) -> [String] {
         var chunks: [[String]] = [[]]
         var inCode = false
+        var inMath = false
         for line in lines {
             let t = line.trimmingCharacters(in: .whitespaces)
             if t.hasPrefix("```") { inCode.toggle() }
-            if !inCode && t.isEmpty {
+            // Keep a `$$ … $$` or `\[ … \]` block whole even if it has blank lines.
+            if !inCode {
+                if line.components(separatedBy: "$$").count % 2 == 0 { inMath.toggle() }
+                if !inMath, t.hasPrefix("\\["), !t.contains("\\]") { inMath = true }
+                else if inMath, t.contains("\\]") { inMath = false }
+            }
+            if !inCode && !inMath && t.isEmpty {
                 if !(chunks.last?.isEmpty ?? true) { chunks.append([]) }
                 continue
             }

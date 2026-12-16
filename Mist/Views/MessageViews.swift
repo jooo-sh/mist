@@ -50,6 +50,8 @@ struct AssistantBubbleBody: View {
             case .blocks(let content):
                 Markdown(content)
                     .markdownTheme(Theme.markdown)
+                    .markdownImageProvider(MathImageProvider())
+                    .markdownInlineImageProvider(MathInlineImageProvider())
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)

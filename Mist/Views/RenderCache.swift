@@ -52,7 +52,12 @@ enum MarkdownCache {
         // Inline runs bake in the accent and text size, so those are part of the key.
         let key = "\(AppSettings.shared.themeID)|\(Theme.chatFontSize)|\(text)" as NSString
         if let hit = cache.object(forKey: key) { return hit.value }
-        let rendered = inline(text).map(Rendered.inline) ?? .blocks(MarkdownContent(text))
+        let rendered: Rendered
+        if let math = MathMarkdown.prepare(text) {
+            rendered = .blocks(MarkdownContent(math))
+        } else {
+            rendered = inline(text).map(Rendered.inline) ?? .blocks(MarkdownContent(text))
+        }
         cache.setObject(Box(rendered), forKey: key)
         return rendered
     }

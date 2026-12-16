@@ -15,6 +15,9 @@ packages:
   KeychainAccess:
     url: https://github.com/kishikawakatsumi/KeychainAccess
     exactVersion: 4.2.2
+  SwiftMath:
+    url: https://github.com/mgriebling/SwiftMath
+    exactVersion: 1.7.3
 targets:
   Mist:
     type: application
@@ -42,6 +45,7 @@ targets:
     dependencies:
       - package: MarkdownUI
       - package: KeychainAccess
+      - package: SwiftMath
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).mist
