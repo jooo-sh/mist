@@ -67,6 +67,8 @@ targets:
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: Mist attaches photos you pick to messages.
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: Mist connects to OpenClaw gateways on your network.
         INFOPLIST_KEY_NSFaceIDUsageDescription: Mist uses Face ID to show characters you've hidden.
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: Mist uses the microphone for voice calls with your characters. Your voice is turned into text on this device and never uploaded.
+        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: Mist turns what you say in a voice call into text on this device. Your audio never leaves it.
     info:
       path: Mist/Info.plist
       properties:

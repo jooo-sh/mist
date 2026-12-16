@@ -317,14 +317,24 @@ enum TranscriptParser {
 enum MessageText {
     /// Tag the app adds to everything it sends, so the agent knows it can use components.
     static let viaTag = "[via mist app]"
+    /// Marks messages spoken in a voice call, so the agent answers in plain speech.
+    static let callTag = "[voice call]"
     static let silentReplies: Set<String> = ["NO_REPLY", "HEARTBEAT_OK", "NOOP"]
 
-    /// Removes a leading `[via …]` delivery tag from user messages.
+    /// Removes a leading `[via …]` delivery tag and `[voice call]` tag from user messages.
     static func stripVia(_ text: String) -> String {
         // Hand-rolled `^\s*\[via [^\]]*\]\s*`: Swift Regex is slow enough to show up per message.
-        let body = text.drop(while: \.isWhitespace)
-        guard body.hasPrefix("[via "), let close = body.firstIndex(of: "]") else { return text }
-        return String(body[body.index(after: close)...].drop(while: \.isWhitespace))
+        var body = text.drop(while: \.isWhitespace)
+        var stripped = false
+        if body.hasPrefix("[via "), let close = body.firstIndex(of: "]") {
+            body = body[body.index(after: close)...].drop(while: \.isWhitespace)
+            stripped = true
+        }
+        if body.hasPrefix(callTag) {
+            body = body.dropFirst(callTag.count).drop(while: \.isWhitespace)
+            stripped = true
+        }
+        return stripped ? String(body) : text
     }
 
     /// Returns visible text and the first `[[react:emoji]]`, dropping other `[[tag]]` directives

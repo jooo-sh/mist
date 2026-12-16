@@ -6,6 +6,8 @@ struct DrawerView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.pauseAvatarAnimation) private var parentPaused
     @State private var search = ""
+    @State private var hits: [AppModel.SearchHit] = []
+    @State private var searching = false
 
     var body: some View {
         @Bindable var model = model
@@ -21,6 +23,17 @@ struct DrawerView: View {
                 tabList(.activity) { activity }
             }
             .animation(.easeInOut(duration: 0.16), value: model.drawerTab)
+            .task(id: search) {
+                let q = search.trimmingCharacters(in: .whitespaces)
+                guard q.count >= 2 else { hits = []; searching = false; return }
+                searching = true
+                try? await Task.sleep(for: .milliseconds(300))
+                guard !Task.isCancelled else { return }
+                let found = await model.searchMessages(q)
+                guard !Task.isCancelled else { return }
+                hits = found
+                searching = false
+            }
 
             bottomBar.padding(.horizontal, 16).padding(.bottom, 8)
         }
@@ -53,22 +66,60 @@ struct DrawerView: View {
                 }
             }
         }
-        if let gatewayID = model.activeCharacter?.gatewayID ?? model.store.profiles.first?.id {
+        if search.trimmingCharacters(in: .whitespaces).count >= 2 {
+            messageResults
+        }
+        if let gatewayID = model.activeCharacter?.gatewayID ?? model.store.profiles.first?.id, search.isEmpty {
             DrawerRow(icon: "person.2.badge.plus", title: "Add agents", selected: false) {
                 model.agentSetup = AgentSetupTarget(gatewayID: gatewayID)
             }
             .foregroundStyle(Theme.secondaryText)
             .padding(.top, 4)
         }
-        DrawerRow(icon: "person.crop.circle.badge.plus", title: "New character", selected: false) {
-            model.editingCharacter = model.newCharacter()
+        if search.isEmpty {
+            DrawerRow(icon: "person.crop.circle.badge.plus", title: "New character", selected: false) {
+                model.editingCharacter = model.newCharacter()
+            }
+            .foregroundStyle(Theme.secondaryText)
         }
-        .foregroundStyle(Theme.secondaryText)
-        if !model.store.profiles.isEmpty {
+        if !model.store.profiles.isEmpty, search.isEmpty {
             DrawerRow(icon: "puzzlepiece.extension", title: "Connectors", selected: false) {
                 model.openConnectors()
             }
             .foregroundStyle(Theme.secondaryText)
+        }
+    }
+
+    @ViewBuilder private var messageResults: some View {
+        sectionHeader("Messages").padding(.top, 12)
+        if hits.isEmpty {
+            Text(searching ? "Searching…" : "No messages found")
+                .font(.footnote).foregroundStyle(Theme.secondaryText)
+                .padding(.horizontal, 18).padding(.vertical, 6)
+        }
+        ForEach(hits) { hit in
+            Button { model.open(hit) } label: {
+                HStack(alignment: .top, spacing: 12) {
+                    CharacterAvatar(character: hit.character, size: 36)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(hit.character.displayName).font(.system(size: 14, weight: .semibold))
+                            Spacer()
+                            if let d = hit.date {
+                                Text(CharacterRow.relative(d)).font(.caption).foregroundStyle(Theme.secondaryText)
+                            }
+                        }
+                        (hit.isUser ? Text("You: ").foregroundStyle(Theme.secondaryText.opacity(0.8)) : Text(""))
+                            + Text(hit.snippet).foregroundStyle(Theme.secondaryText)
+                    }
+                    .font(.system(size: 13))
+                    .lineLimit(2)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 6)
         }
     }
 
@@ -171,10 +222,17 @@ struct CharacterRow: View {
                             Text(Self.relative(d)).font(.caption).foregroundStyle(Theme.secondaryText)
                         }
                     }
-                    Text(preview?.text ?? (character.about.isEmpty ? "Say hi" : character.about))
-                        .font(.system(size: 14))
-                        .foregroundStyle(Theme.secondaryText)
-                        .lineLimit(2)
+                    let draft = ChatLocalStore.shared.draft(GatewayChat.mainDraftKey(character.id))
+                    Group {
+                        if !draft.isEmpty {
+                            Text("Draft: ").foregroundStyle(Theme.danger) + Text(draft).foregroundStyle(Theme.secondaryText)
+                        } else {
+                            Text(preview?.text ?? (character.about.isEmpty ? "Say hi" : character.about))
+                                .foregroundStyle(Theme.secondaryText)
+                        }
+                    }
+                    .font(.system(size: 14))
+                    .lineLimit(2)
                 }
             }
             .padding(.horizontal, 10).padding(.vertical, 8)

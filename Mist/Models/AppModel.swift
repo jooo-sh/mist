@@ -226,6 +226,59 @@ final class AppModel {
         if characters.activeID == c.id { activate(c) }
     }
 
+    // MARK: Search
+
+    struct SearchHit: Identifiable, Equatable {
+        let id: String
+        let character: Character
+        let sessionKey: String
+        let rowID: String
+        let snippet: String
+        let isUser: Bool
+        let date: Date?
+    }
+
+    /// Full-text search of every session on the connected gateways (`sessions.search`), mapped
+    /// to visible characters. Gateways that aren't connected right now are skipped.
+    func searchMessages(_ query: String) async -> [SearchHit] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard q.count >= 2 else { return [] }
+        var hits: [SearchHit] = []
+        for (gatewayID, conn) in connections where conn.state == .connected {
+            let people = characters.visible.filter { $0.gatewayID == gatewayID }
+            guard !people.isEmpty,
+                  let r = try? await conn.request("sessions.search", ["query": .string(q), "limit": 40])
+            else { continue }
+            for row in r["results"]?.array ?? [] {
+                guard let key = row["sessionKey"]?.string, let rowID = row["messageId"]?.string else { continue }
+                // `agent:<agentId>:<rest>`
+                let parts = key.split(separator: ":", maxSplits: 2)
+                guard parts.count == 3, parts[0] == "agent",
+                      let c = people.first(where: { agentID(for: $0) == parts[1] }) else { continue }
+                let snippet = MessageText.previewText(ReplyQuote.split(MessageText.stripVia(row["snippet"]?.string ?? ""))?.body
+                                                      ?? MessageText.stripVia(row["snippet"]?.string ?? ""))
+                guard !snippet.isEmpty else { continue }
+                hits.append(SearchHit(id: "\(gatewayID)|\(rowID)", character: c, sessionKey: key, rowID: rowID,
+                                      snippet: snippet, isUser: row["role"]?.string == "user",
+                                      date: row["timestamp"]?.double.map { Date(timeIntervalSince1970: $0 / 1000) }))
+            }
+        }
+        return hits.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
+    }
+
+    /// Opens a search hit's chat and scrolls to the message.
+    func open(_ hit: SearchHit) {
+        drawerOpen = false
+        if characters.activeID != hit.character.id { activate(hit.character) }
+        guard let chat = chat(for: hit.character) else { return }
+        Task {
+            // Let the first load finish so it doesn't switch back to the main chat afterwards.
+            for _ in 0..<60 where !chat.hasBootstrapped { try? await Task.sleep(for: .milliseconds(100)) }
+            if chat.selectedKey != hit.sessionKey { await chat.open(hit.sessionKey) }
+            await chat.jump(toRow: hit.rowID)
+        }
+    }
+
     /// Takes a character out of the drawer, settings, notifications, Bark pushes and Siri
     /// suggestions until it's unhidden from Settings.
     func hide(_ character: Character) {

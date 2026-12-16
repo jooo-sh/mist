@@ -27,6 +27,8 @@ struct UserBubbleBody: View {
     @Environment(\.characterColor) private var color
     let text: String
     var body: some View {
+        // The pending copy of a message sent from a call still carries its tag.
+        let text = MessageText.stripVia(text)
         if let reply = ReplyQuote.split(text) {
             VStack(alignment: .trailing, spacing: 3) {
                 QuotedReply(quote: reply.quote)
@@ -230,7 +232,22 @@ struct Reactable: ViewModifier {
     var theirs: String?
 
     func body(content: Content) -> some View {
-        if let chat, let partID {
+        if let chat, let partID, ChatLocalStore.shared.isDeleted(partID, in: chat.conversationKey) {
+            EmptyView()
+        } else if let chat, let partID, chat.isSelecting {
+            let selected = chat.selection.contains(partID)
+            HStack(spacing: 10) {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 22))
+                    .foregroundStyle(selected ? Theme.accent : Theme.secondaryText)
+                content.allowsHitTesting(false)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                Haptics.selection()
+                chat.toggleSelected(partID)
+            }
+        } else if let chat, let partID {
             let mine = model.reactions.value(for: chat.reactionKey(partID))
             let badges = [theirs, mine].compactMap { $0 }
             let emoji: String? = badges.isEmpty ? nil : badges.joined()
@@ -300,6 +317,10 @@ struct ReactionOverlay: View {
         let roomAbove = rect.minY > 110
         let barY = min(max(roomAbove ? rect.minY - 34 : rect.maxY + 34, 40), container.height - 40)
         let menuY = min(max(roomAbove ? rect.maxY + 34 : barY + 58, 40), container.height - 30)
+        // Keep the whole menu on screen.
+        let menuHeight = CGFloat(current == nil ? 4 : 5) * 44
+        let fitsBelow = menuY - 22 + menuHeight <= container.height - 12
+        let menuTop = fitsBelow ? menuY - 22 : max(12, (roomAbove ? barY - 26 : rect.minY) - 10 - menuHeight)
         let anchorX = target.isUser ? rect.maxX - barWidth / 2 : rect.minX + barWidth / 2
         let barX = min(max(anchorX, barWidth / 2 + 12), container.width - barWidth / 2 - 12)
 
@@ -344,7 +365,15 @@ struct ReactionOverlay: View {
                     chat.replyTarget = ReplyTarget(partID: target.partID, text: Reactable.body(of: target.text))
                 }
                 Divider().overlay(Theme.hairline)
+                let pinned = ChatLocalStore.shared.isPinned(target.partID, in: chat.conversationKey)
+                menuButton(pinned ? "Unpin" : "Pin", pinned ? "pin.slash" : "pin") {
+                    ChatLocalStore.shared.togglePin(.init(partID: target.partID, text: Reactable.body(of: target.text),
+                                                          isUser: target.isUser), in: chat.conversationKey)
+                }
+                Divider().overlay(Theme.hairline)
                 menuButton("Copy", "doc.on.doc") { UIPasteboard.general.string = Reactable.body(of: target.text) }
+                Divider().overlay(Theme.hairline)
+                menuButton("Select", "checkmark.circle") { chat.beginSelecting(target.partID) }
                 if current != nil {
                     Divider().overlay(Theme.hairline)
                     menuButton("Remove reaction", "xmark.circle") { model.reactions.set(nil, for: key) }
@@ -354,7 +383,7 @@ struct ReactionOverlay: View {
             .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .opacity(shown ? 1 : 0)
             .position(x: target.isUser ? min(rect.maxX, container.width - 12) - 105 : max(rect.minX, 12) + 105,
-                      y: menuY + (current == nil ? 22 : 44))
+                      y: menuTop + menuHeight / 2)
         }
         .onAppear { withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) { shown = true } }
     }

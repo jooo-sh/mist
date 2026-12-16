@@ -6,16 +6,25 @@ struct ChatScreen: View {
     let character: Character
     @State private var commandPick: CommandPick?
     @State private var viewerImage: ImageViewerItem?
+    @State private var calling = false
 
     var body: some View {
         ZStack(alignment: .top) {
             Theme.background.ignoresSafeArea()
 
+            let hasPins = !ChatLocalStore.shared.pins(chat.conversationKey).isEmpty
             MessageList(chat: chat)
-                .safeAreaInset(edge: .top) { Color.clear.frame(height: chat.isViewingOther ? 136 : 100) }
-                .safeAreaInset(edge: .bottom) {
-                    Composer(chat: chat) { onPick in commandPick = CommandPick(onPick: onPick) }
+                .safeAreaInset(edge: .top) {
+                    Color.clear.frame(height: (chat.isViewingOther ? 136 : 100) + (hasPins ? 52 : 0))
                 }
+                .safeAreaInset(edge: .bottom) {
+                    if chat.isSelecting {
+                        SelectionBar(chat: chat).transition(.move(edge: .bottom).combined(with: .opacity))
+                    } else {
+                        Composer(chat: chat) { onPick in commandPick = CommandPick(onPick: onPick) }
+                    }
+                }
+                .animation(.snappy, value: chat.isSelecting)
 
             header
 
@@ -44,6 +53,9 @@ struct ChatScreen: View {
                 }
             }
         }
+        .fullScreenCover(isPresented: $calling) {
+            CallView(chat: chat, character: character).environment(model)
+        }
         .task(id: chat.characterID) {
             if chat.connection.state == .connected, !chat.hasBootstrapped, !chat.isLoadingHistory {
                 chat.scheduleBootstrap()
@@ -68,6 +80,8 @@ struct ChatScreen: View {
                     }
                 }
                 Spacer()
+                GlassIconButton(systemName: "phone.fill") { calling = true }
+                    .accessibilityLabel("Call \(character.displayName)")
                 GlassIconButton(systemName: "tray.full") {
                     model.drawerTab = .activity
                     withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) { model.drawerOpen = true }
@@ -104,6 +118,9 @@ struct ChatScreen: View {
                 .padding(.horizontal, 60)
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
+
+            PinnedBar(chat: chat)
+                .padding(.top, chat.isViewingOther ? 136 : 100)
         }
         .animation(.snappy, value: chat.isViewingOther)
     }
@@ -161,6 +178,15 @@ struct MessageList: View {
                                 .frame(maxWidth: .infinity).padding(.top, 18).padding(.bottom, 2)
                         }
                         MessageView(message: m, chat: chat)
+                            .background {
+                                if chat.highlightedMessage == m.id {
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .fill(Theme.accent.opacity(0.16))
+                                        .padding(.horizontal, -8)
+                                        .transition(.opacity)
+                                }
+                            }
+                            .animation(.easeInOut(duration: 0.3), value: chat.highlightedMessage == m.id)
                             .padding(.top, gap(before: i, in: messages))
                     }
 
@@ -205,6 +231,11 @@ struct MessageList: View {
                 if running {
                     withAnimation(.easeOut(duration: 0.22)) { proxy.scrollTo("bottom", anchor: .bottom) }
                 }
+            }
+            .onChange(of: chat.scrollTarget) { _, target in
+                guard let target else { return }
+                withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(target, anchor: .center) }
+                chat.scrollTarget = nil
             }
             .onChange(of: chat.optimisticUser?.id) { _, _ in
                 withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }

@@ -69,6 +69,10 @@ struct Composer: View {
         .onChange(of: chat.replyTarget) { _, target in
             if target != nil { focused = true }
         }
+        // Drafts survive switching chats, select mode (which swaps the composer out) and relaunches.
+        .onAppear { if text.isEmpty { text = ChatLocalStore.shared.draft(chat.draftKey) } }
+        .onChange(of: chat.draftKey) { _, key in text = ChatLocalStore.shared.draft(key) }
+        .onChange(of: text) { _, t in ChatLocalStore.shared.setDraft(t, for: chat.draftKey) }
         .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: 4, matching: .images)
         .onChange(of: photoItems) { _, items in Task { await loadPhotos(items) } }
         .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in

@@ -135,6 +135,13 @@ final class GatewayChat {
     }
     /// The bubble being replied to, quoted at the top of the next message.
     var replyTarget: ReplyTarget?
+    /// Select mode: picked bubble ids (`ReplySegment` / text part ids).
+    var isSelecting = false
+    var selection: Set<String> = []
+    /// A message to scroll to (pins, search), and the one briefly highlighted after the jump.
+    var scrollTarget: String?
+    var highlightedMessage: String?
+    private var historyLimit = 80
     /// Which bubble is lifted, observable per bubble (see `LiftFlags`).
     @ObservationIgnored let lifts = LiftFlags()
     /// Set by `AppModel` for the character on screen; background chats refresh their roster lazily.
@@ -288,6 +295,8 @@ final class GatewayChat {
             if let old { messageCache[old] = messages }
             selectedKey = key
             reactionTarget = nil
+            endSelecting()
+            historyLimit = 80
             clearLive()
             optimisticUser = nil
             messages = messageCache[key] ?? []
@@ -313,7 +322,7 @@ final class GatewayChat {
     func reloadHistory() async {
         guard let key = selectedKey else { return }
         do {
-            let h = try await connection.request("chat.history", ["sessionKey": .string(key), "limit": 80, "maxChars": 8000])
+            let h = try await connection.request("chat.history", ["sessionKey": .string(key), "limit": .number(Double(historyLimit)), "maxChars": 8000])
             // The user switched sessions while this was loading.
             guard !Task.isCancelled, key == selectedKey else { return }
             // Parsing a long transcript runs its regexes over every message; keep it off the main thread.
@@ -359,6 +368,75 @@ final class GatewayChat {
 
     func openMain() async {
         if let mainKey, mainKey != selectedKey { await open(mainKey) }
+    }
+
+    // MARK: Local extras (drafts, pins, select, jump)
+
+    /// Pins, deletions and reactions for the open session.
+    var conversationKey: String { "\(characterID.uuidString)|\(selectedKey ?? "")" }
+
+    /// The main chat's draft is shared with the drawer row, so it uses a fixed key.
+    var draftKey: String { "\(characterID.uuidString)|\(isViewingOther ? selectedKey ?? "" : "main")" }
+
+    static func mainDraftKey(_ characterID: UUID) -> String { "\(characterID.uuidString)|main" }
+
+    func beginSelecting(_ partID: String) {
+        reactionTarget = nil
+        selection = [partID]
+        isSelecting = true
+    }
+
+    func endSelecting() {
+        isSelecting = false
+        selection = []
+    }
+
+    func toggleSelected(_ partID: String) {
+        if selection.contains(partID) { selection.remove(partID) } else { selection.insert(partID) }
+    }
+
+    /// Scrolls to the message holding a bubble (`<rowId>-<n>`, optionally `#<segment>`).
+    func jump(toPart partID: String) {
+        let base = partID.split(separator: "#").first.map(String.init) ?? partID
+        if let m = messages.first(where: { $0.parts.contains { $0.id == base } }) { flash(m.id) }
+    }
+
+    /// Scrolls to a transcript row (a `sessions.search` hit), loading more history if it's
+    /// older than what's loaded.
+    func jump(toRow rowID: String) async {
+        func find() -> ChatMessage? {
+            messages.first { m in m.parts.contains { $0.id.hasPrefix(rowID + "-") } }
+        }
+        if let m = find() { flash(m.id); return }
+        guard historyLimit < 600 else { return }
+        historyLimit = 600
+        await reloadHistory()
+        if let m = find() { flash(m.id) }
+    }
+
+    private func flash(_ messageID: String) {
+        scrollTarget = messageID
+        highlightedMessage = messageID
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.6))
+            if self?.highlightedMessage == messageID { self?.highlightedMessage = nil }
+        }
+    }
+
+    /// Starts a fresh session on the gateway (like `/new`): the agent forgets this chat.
+    func clearConversation() async {
+        guard let key = selectedKey else { return }
+        do {
+            _ = try await connection.request("sessions.reset", ["key": .string(key), "reason": "new"])
+            ChatLocalStore.shared.clear(conversationKey)
+            endSelecting()
+            messages = []
+            messageCache[key] = nil
+            historyLimit = 80
+            await reloadHistory()
+        } catch {
+            lastError = error.localizedDescription
+        }
     }
 
     // MARK: Sending

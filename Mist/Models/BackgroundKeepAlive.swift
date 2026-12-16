@@ -11,6 +11,8 @@ final class BackgroundKeepAlive {
 
     private var player: AVAudioPlayer?
     private var wanted = false
+    /// A voice call owns the audio session until it hangs up.
+    private var inCall = false
     private var observer: NSObjectProtocol?
 
     private init() {
@@ -50,6 +52,22 @@ final class BackgroundKeepAlive {
         player = nil
     }
 
+    /// A voice call is taking the audio session over (record and play).
+    func callStarted() {
+        inCall = true
+        player?.stop()
+    }
+
+    /// The call hung up: go back to mixable silence, or let other apps' audio resume.
+    func callEnded() {
+        inCall = false
+        if wanted {
+            resume()
+        } else {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+    }
+
     /// A voice note or preview finished or paused. Hand the audio session back to mixable
     /// silence, so starting Spotify afterwards doesn't stop Mist in the background.
     func mistAudioStopped() {
@@ -58,6 +76,7 @@ final class BackgroundKeepAlive {
     }
 
     private func resume() {
+        guard !inCall else { return }
         let session = AVAudioSession.sharedInstance()
         // A voice note that's still playing keeps its own session; switching it to mixable
         // mid-note would glitch it. Once it stops, `mistAudioStopped` switches over.

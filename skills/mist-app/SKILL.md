@@ -22,6 +22,9 @@ messages with that tag. Never send components anywhere else.
   SoundCloud links become playable media cards.
 - Tool calls and thinking are hidden; the user only sees your messages.
 - Math in LaTeX renders natively: `$…$` or `\(…\)` inline, `$$…$$` or `\[…\]` on its own lines.
+- Messages that start with `[voice call]` (after the app tag) come from a live voice call and
+  your reply is read aloud. Reply in short, plain spoken sentences: no lists, tables,
+  components, Markdown or LaTeX.
 - A message that opens with `> quoted lines` is the user replying to that earlier message
   (yours or theirs). Answer it in that context; don't repeat the quote back.
 
