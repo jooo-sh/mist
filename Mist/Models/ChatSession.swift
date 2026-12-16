@@ -133,6 +133,8 @@ final class GatewayChat {
             }
         }
     }
+    /// The bubble being replied to, quoted at the top of the next message.
+    var replyTarget: ReplyTarget?
     /// Which bubble is lifted, observable per bubble (see `LiftFlags`).
     @ObservationIgnored let lifts = LiftFlags()
     /// Set by `AppModel` for the character on screen; background chats refresh their roster lazily.
@@ -397,7 +399,7 @@ final class GatewayChat {
         let tagged = appSkill.isPresent && !trimmed.hasPrefix("/")
         var params: [String: JSONValue] = [
             "sessionKey": .string(key),
-            "message": .string(tagged ? "\(MessageText.viaTag) \(trimmed)" : trimmed),
+            "message": .string(tagged ? "\(MessageText.viaTag)\(trimmed.hasPrefix(">") ? "\n" : " ")\(trimmed)" : trimmed),
             "idempotencyKey": .string(UUID().uuidString),
         ]
         if !att.isEmpty { params["attachments"] = .array(att) }

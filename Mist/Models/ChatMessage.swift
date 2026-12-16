@@ -342,7 +342,8 @@ enum MessageText {
 
     /// Plain one-line preview text for the drawer and session list (replaces voice blocks cleanly).
     static func previewText(_ text: String) -> String {
-        let cleaned = cleanAssistant(stripVia(text)).0
+        let stripped = stripVia(text)
+        let cleaned = cleanAssistant(ReplyQuote.split(stripped)?.body ?? stripped).0
         guard cleaned.localizedCaseInsensitiveContains("[[tts") else { return cleaned }
         let segments = ReplySegmenter.split(cleaned, baseID: "preview")
         var parts: [String] = []

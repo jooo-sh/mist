@@ -246,6 +246,11 @@ private struct DrawerSlideContainer<Drawer: View, Main: View>: View {
     }
 
     private func dragChanged(dx: CGFloat, dy: CGFloat) {
+        if SwipeReply.isActive {
+            if dragAxis == .horizontal, dragX != 0 { withAnimation(Self.spring) { dragX = 0 } }
+            dragAxis = .vertical
+            return
+        }
         if dragAxis == nil {
             guard abs(dx) > 6 || abs(dy) > 6 else { return }
             if abs(dx) > abs(dy) * 1.15 {

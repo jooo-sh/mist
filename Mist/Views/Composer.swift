@@ -28,6 +28,11 @@ struct Composer: View {
             }
             .animation(.snappy, value: text.hasPrefix("/"))
 
+            if let reply = chat.replyTarget {
+                ReplyChip(quote: reply.text) { withAnimation(.snappy) { chat.replyTarget = nil } }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
             if !attachments.isEmpty { attachmentStrip }
 
             HStack(alignment: .bottom, spacing: 6) {
@@ -60,6 +65,10 @@ struct Composer: View {
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 6)
+        .animation(.snappy, value: chat.replyTarget)
+        .onChange(of: chat.replyTarget) { _, target in
+            if target != nil { focused = true }
+        }
         .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: 4, matching: .images)
         .onChange(of: photoItems) { _, items in Task { await loadPhotos(items) } }
         .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
@@ -160,7 +169,12 @@ struct Composer: View {
     }
 
     private func send() {
-        let t = text, a = attachments
+        var t = text
+        let a = attachments
+        if let reply = chat.replyTarget, !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !t.hasPrefix("/") {
+            t = ReplyQuote.compose(quote: reply.text, text: t.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        chat.replyTarget = nil
         text = ""; attachments = []; photoItems = []
         Task { await chat.send(t, attachments: a) }
     }

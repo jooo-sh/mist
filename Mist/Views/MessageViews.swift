@@ -27,6 +27,17 @@ struct UserBubbleBody: View {
     @Environment(\.characterColor) private var color
     let text: String
     var body: some View {
+        if let reply = ReplyQuote.split(text) {
+            VStack(alignment: .trailing, spacing: 3) {
+                QuotedReply(quote: reply.quote)
+                bubble(reply.body)
+            }
+        } else {
+            bubble(text)
+        }
+    }
+
+    private func bubble(_ text: String) -> some View {
         Text(text)
             .font(.system(size: Theme.chatFontSize))
             .foregroundStyle(Theme.accentText)
@@ -237,6 +248,13 @@ struct Reactable: ViewModifier {
                 }
                 .padding(.top, emoji == nil ? 0 : 14)
                 .contentShape(Rectangle())
+                .swipeToReply { chat.replyTarget = ReplyTarget(partID: partID, text: Self.body(of: text)) }
+                .onTapGesture(count: 2) {
+                    // Double tap toggles a heart, like Messages.
+                    Haptics.impact(.light)
+                    let heart = ReactionStore.choices[0]
+                    model.reactions.set(mine == heart ? nil : heart, for: chat.reactionKey(partID))
+                }
                 .onLongPressGesture(minimumDuration: 0.3) {
                     Haptics.impact(.medium)
                     chat.reactionTarget = ReactionTarget(partID: partID, text: text, isUser: isUser)
@@ -246,6 +264,11 @@ struct Reactable: ViewModifier {
             content
         }
     }
+}
+
+extension Reactable {
+    /// A message without the quote it was replying to.
+    static func body(of text: String) -> String { ReplyQuote.split(text)?.body ?? text }
 }
 
 struct ReactionBadge: View {
@@ -317,7 +340,11 @@ struct ReactionOverlay: View {
             .position(x: barX, y: barY)
 
             VStack(spacing: 0) {
-                menuButton("Copy", "doc.on.doc") { UIPasteboard.general.string = target.text }
+                menuButton("Reply", "arrowshape.turn.up.left") {
+                    chat.replyTarget = ReplyTarget(partID: target.partID, text: Reactable.body(of: target.text))
+                }
+                Divider().overlay(Theme.hairline)
+                menuButton("Copy", "doc.on.doc") { UIPasteboard.general.string = Reactable.body(of: target.text) }
                 if current != nil {
                     Divider().overlay(Theme.hairline)
                     menuButton("Remove reaction", "xmark.circle") { model.reactions.set(nil, for: key) }
@@ -327,7 +354,7 @@ struct ReactionOverlay: View {
             .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .opacity(shown ? 1 : 0)
             .position(x: target.isUser ? min(rect.maxX, container.width - 12) - 105 : max(rect.minX, 12) + 105,
-                      y: menuY + (current == nil ? 0 : 22))
+                      y: menuY + (current == nil ? 22 : 44))
         }
         .onAppear { withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) { shown = true } }
     }
